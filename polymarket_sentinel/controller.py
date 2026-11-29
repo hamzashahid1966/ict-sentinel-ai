@@ -73,10 +73,12 @@ class PolymarketController:
         from .crypto_5m.trend_15m import Trend15mBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
-                                   # hold-to-close trial (user's request 2026-11-28): no early sells; was half at
-                                   # +30%, rest at +45% (limit sells), last 60 s under 30c sells
-                                   half_at=None, rest_at=None, single_tp=None, late_exit_seconds=None,
-                                   late_exit_price=0.30, limit_exits=False, day_target=25.0, day_loss_limit=30.0,
+                                   # user's choice 2026-11-29 (was hold-to-close): sell everything once it is +40%;
+                                   # in the last 5 minutes sell what is left if it is under 40c (going the wrong way).
+                                   # On 71 days of 15M rounds this lost more than holding (-$0.66 vs -$0.24 per $10
+                                   # trade, research/pm15_tp40_late5_test.py); the user chose it anyway.
+                                   half_at=None, rest_at=None, single_tp=0.40, late_exit_seconds=300,
+                                   late_exit_price=0.40, limit_exits=False, day_target=25.0, day_loss_limit=30.0,
                                    market_minutes=60,
                                    enabled=True, auto_start=False)
         # Day plans survive a dashboard restart (2026-11-28): today's P&L, stops and cool-downs are kept in files.

@@ -275,7 +275,8 @@ class Trend15mBot:
             if self._market_exits(bid):
                 return
         if self.late_exit_seconds is not None and r_end - now <= self.late_exit_seconds and bid < self.late_exit_price:
-            self._sell(t["shares"], bid, "sold in the last minute (under 30c)")
+            self._sell(t["shares"], bid, f"sold in the last {self.late_exit_seconds // 60 or 1} min "
+                                         f"(under {self.late_exit_price * 100:.0f}c)")
             self._close("late exit", bid)
 
     def _limit_fills(self, bid: float) -> bool:
@@ -364,7 +365,8 @@ class Trend15mBot:
                     "total_won": won, "total_lost": len(self.history) - won,
                     "rule": {"min_price": self.min_price, "max_price": self.max_price, "entry_seconds": self.entry_seconds, "latest_entry_seconds": self.latest_entry_seconds,
                              "half_at": self.half_at, "rest_at": self.rest_at, "single_tp": self.single_tp,
-                             "late_exit_seconds": self.late_exit_seconds, "limit_exits": self.limit_exits},
+                             "late_exit_seconds": self.late_exit_seconds, "late_exit_price": self.late_exit_price,
+                             "limit_exits": self.limit_exits},
                     "active_trade": dict(self.active, limit_prices=self.limit_prices()) if self.active else None,
                     "history": self.history[:30], "last_tick": self.last_tick}
 

@@ -2311,11 +2311,11 @@ async function loadPm15State() {
     ? 'sell everything at <b>+' + Math.round(r.single_tp * 100) + '%</b>'
     : 'sell <b>half at +' + Math.round((r.half_at || 0) * 100) + '%</b>, the <b>rest at +' + Math.round((r.rest_at || 0) * 100) + '%</b>';
   const late = (r.limit_exits ? ' with limit sell orders that wait on the book (no fee)' : '') +
-    (r.late_exit_seconds ? '; in the last ' + r.late_exit_seconds + ' s sell what is left if under 30¢' : '');
+    (r.late_exit_seconds ? '; in the last ' + (r.late_exit_seconds >= 120 ? Math.round(r.late_exit_seconds / 60) + ' min' : r.late_exit_seconds + ' s') + ' sell what is left if under ' + Math.round((r.late_exit_price || 0.30) * 100) + '¢' : '');
   $('pm15DayPlan').innerHTML = dayPlanBar(d.day_plan);
   const rule15 = 'Follow the previous 15-minute round\'s winner with $' + d.stake + ', only at ' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢, about ' + r.entry_seconds + ' s into the round. ' +
     (holdOnly ? 'Hold to the result, no early sells (hold-to-close trial)' : r.single_tp != null ? 'Sell all at +' + Math.round(r.single_tp * 100) + '%' : 'Sell half at +' + Math.round((r.half_at || 0) * 100) + '%, the rest at +' + Math.round((r.rest_at || 0) * 100) + '%') +
-    (r.limit_exits ? ' with limit sell orders (no fee)' : '') + (r.late_exit_seconds ? '; in the last ' + r.late_exit_seconds + ' s sell what is left if under 30¢' : '') + '; otherwise hold to the result.' +
+    (r.limit_exits ? ' with limit sell orders (no fee)' : '') + (r.late_exit_seconds ? '; in the last ' + (r.late_exit_seconds >= 120 ? Math.round(r.late_exit_seconds / 60) + ' min' : r.late_exit_seconds + ' s') + ' sell what is left if under ' + Math.round((r.late_exit_price || 0.30) * 100) + '¢' : '') + '; otherwise hold to the result.' +
     (d.day_plan && d.day_plan.enabled ? ' Day plan: stop at +$' + d.day_plan.target + (d.day_plan.loss_limit ? ' or −$' + d.day_plan.loss_limit : '') + ' a day; cool down after 3 losses in a row.' : '');
   $('pm15Rule').innerHTML = '🎯 <b style="color:#A5B4FC">RULE:</b> about <b>' + r.entry_seconds + ' s</b> into each 15-minute round, buy the side that won the <b>previous round</b> with <b>$' +
     d.stake + '</b>, only at <b>' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢</b>. Then ' + exits + late + '; otherwise hold to the result. Fake money, live Polymarket prices, fees included.';

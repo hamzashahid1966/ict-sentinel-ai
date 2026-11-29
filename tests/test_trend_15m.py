@@ -126,6 +126,54 @@ class TestTrend15m(unittest.TestCase):
         self.assertIsNone(b.active)
 
 
+
+class TestTrend15mTp40Late5(unittest.TestCase):
+    """User's choice 2026-11-29: sell everything at +40%; in the last 5 minutes sell if under 40c."""
+
+    def bot(self, an):
+        return Trend15mBot(an, stake=20.0, bankroll=400.0, half_at=None, rest_at=None, single_tp=0.40,
+                           late_exit_seconds=300, late_exit_price=0.40, limit_exits=False, auto_start=False)
+
+    def test_sells_everything_at_40_percent(self):
+        an = FakeAnalyzer()
+        an.set(R - 900, 0.99, 0.01, winner="UP")
+        an.set(R, 0.50, 0.51, 0.49, 0.50)
+        b = self.bot(an)
+        b.tick(R + 11)
+        an.set(R, 0.70, 0.31, 0.69, 0.30)                    # +33% after fees: hold
+        b.tick(R + 100)
+        self.assertIsNotNone(b.active)
+        an.set(R, 0.75, 0.26, 0.74, 0.25)                    # +44% after fees: sell everything
+        b.tick(R + 101)
+        self.assertIsNone(b.active)
+        self.assertIn("cashed out (+40%)", " ".join(b.history[0]["notes"]))
+
+    def test_last_five_minutes_under_40c_sells(self):
+        an = FakeAnalyzer()
+        an.set(R - 900, 0.99, 0.01, winner="UP")
+        an.set(R, 0.50, 0.51, 0.49, 0.50)
+        b = self.bot(an)
+        b.tick(R + 11)
+        an.set(R, 0.36, 0.65, 0.35, 0.64)                    # going the wrong way
+        b.tick(R + 500)                                      # 6:40 left: still held
+        self.assertIsNotNone(b.active)
+        b.tick(R + 601)                                      # 4:59 left and under 40c: sold
+        self.assertIsNone(b.active)
+        h = b.history[0]
+        self.assertIn("sold in the last 5 min (under 40c)", " ".join(h["notes"]))
+        self.assertAlmostEqual(h["pnl"], round(40 * 0.35 - fee(40, 0.35) - 20 - fee(40, 0.50), 2), places=2)
+
+    def test_last_five_minutes_above_40c_holds_to_the_result(self):
+        an = FakeAnalyzer()
+        an.set(R - 900, 0.99, 0.01, winner="UP")
+        an.set(R, 0.50, 0.51, 0.49, 0.50)
+        b = self.bot(an)
+        b.tick(R + 11)
+        an.set(R, 0.46, 0.55, 0.45, 0.54)                    # behind, but not under 40c
+        b.tick(R + 700)
+        self.assertIsNotNone(b.active)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -184,4 +232,3 @@ class TestTrend15mHoldToClose(unittest.TestCase):
         self.assertIsNone(b.active)
         self.assertEqual(b.history[0]["status"], "LOST")
         self.assertIn("held to the result", b.history[0]["notes"][0])
-
