@@ -1830,8 +1830,20 @@ function connectStream() {
   evtSource.onerror = () => {
     $('streamPill').className = 'stream-pill disconnected';
     $('streamPill').innerText = '○ RECONNECTING...';
-    setTimeout(connectStream, 3000);
+    if (evtSource) { evtSource.close(); evtSource = null; }
+    setTimeout(syncStream, 3000);
   };
+}
+
+// Bandwidth (2026-11-29): the live ICT stream runs only while the ICT tab is open and visible.
+function syncStream() {
+  const want = !document.hidden && (typeof currentMainTab === 'undefined' || currentMainTab === 'ict');
+  if (want && !evtSource) connectStream();
+  if (!want && evtSource) {
+    evtSource.close(); evtSource = null;
+    $('streamPill').className = 'stream-pill disconnected';
+    $('streamPill').innerText = '⏸ STREAM PAUSED (ICT tab not open)';
+  }
 }
 
 function U(d){
@@ -2104,8 +2116,10 @@ let currentMainTab = 'ict';
 let polyInterval = null;
 // Bandwidth (2026-11-29): refresh every 5 s instead of every 1-2.5 s, and not at all while the tab is hidden
 // (phone screen off, other tab in front); coming back refreshes at once.
-const REFRESH_MS = 5000;
+const REFRESH_MS = 10000;      // light refresh (2026-11-29: was 5 s; the free plan has 5 GB a month)
+const FULL_MS = 120000;        // the big, slow-changing parts (market list, evidence, crypto snapshots)
 document.addEventListener('visibilitychange', () => {
+  syncStream();                 // the live ICT stream also pauses while nobody is looking
   if (document.hidden) return;
   if (polyInterval) loadPolymarketState();
   if (cryptoInterval) loadCryptoState();
@@ -2151,6 +2165,7 @@ async function polyToggleAuto() {
 
 function switchMainTab(tab) {
   currentMainTab = tab;
+  syncStream();
   const tabIct = $('tabBtnIct');
   const tabPoly = $('tabBtnPoly');
   const tabCrypto = $('tabBtnCrypto');
@@ -2382,7 +2397,7 @@ function dayPlanBar(dp) {
     : (dp.loss_streak ? dp.loss_streak + ' loss' + (dp.loss_streak > 1 ? 'es' : '') + ' in a row' : 'no streak');
   return '<div style="background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
     '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><span>📅 <b style="color:var(--tx1)">Today</b> (day starts 00:00 UTC = ' + storyClock(dp.next_day_ts) + ' your time): <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + ';font-family:\'JetBrains Mono\',monospace">' + storyMoney(pnl) + '</b> of the <b>$' + tgt + '</b> target' + (dp.loss_limit ? ' (loss stop at −$' + dp.loss_limit + ')' : '') + ' · ' +
-    dp.won + 'W ' + dp.lost + 'L · ' + streak + ' (cool-down at ' + dp.streak_limit + ')</span>' +
+    dp.won + 'W ' + dp.lost + 'L · ' + streak + (dp.loss_streak ? ' (cool-down at ' + dp.streak_limit + ' losses)' : '') + '</span>' +
     '<span style="color:' + col + ';font-weight:700">● ' + trendEsc(dp.text) + '</span></div>' +
     '<div style="height:5px;background:rgba(255,255,255,.06);border-radius:3px;margin-top:6px;overflow:hidden"><div style="height:100%;width:' + pct.toFixed(0) + '%;background:' + (pnl >= tgt ? '#A5B4FC' : 'var(--gr)') + '"></div></div>' +
     '<div style="font-size:10.5px;color:var(--tx3);margin-top:4px">Stops for the day at +$' + tgt + (dp.loss_limit ? ' or at −$' + dp.loss_limit : '') + '. After ' + dp.streak_limit + ' wins or ' + dp.streak_limit + ' losses in a row it watches ' + dp.watch_rounds + ' rounds, then trades again only when the BTC trend agrees. New day at ' + storyClock(dp.next_day_ts) + '.</div></div>';
@@ -2536,12 +2551,15 @@ let cryptoInterval = null;
 let allCryptoScreener = [];
 let cryptoRunning = false;
 
+let cryptoFull = null, cryptoFullAt = 0;
 async function loadCryptoState() {
   if (document.hidden) return;
   try {
-    const res = await fetch('/api/crypto/state');
+    const full = !cryptoFull || Date.now() - cryptoFullAt > FULL_MS;
+    const res = await fetch('/api/crypto/state' + (full ? '' : '?lite=1'));
     const d = await res.json();
-    renderCrypto(d);
+    if (full) { cryptoFull = d; cryptoFullAt = Date.now(); }
+    renderCrypto(full ? d : Object.assign({}, cryptoFull, d));
   } catch (e) {}
 }
 
@@ -2993,12 +3011,15 @@ async function cryptoChangeProfile(profile) {
   setTimeout(loadCryptoState, 200);
 }
 
+let polyFull = null, polyFullAt = 0;
 async function loadPolymarketState() {
   if (document.hidden) return;
   try {
-    const res = await fetch('/api/polymarket/state');
+    const full = !polyFull || Date.now() - polyFullAt > FULL_MS;
+    const res = await fetch('/api/polymarket/state' + (full ? '' : '?lite=1'));
     const d = await res.json();
-    renderPolymarket(d);
+    if (full) { polyFull = d; polyFullAt = Date.now(); }
+    renderPolymarket(full ? d : Object.assign({}, polyFull, d));
   } catch (e) {}
 }
 
@@ -4468,7 +4489,7 @@ function setPolyBetFilter(filter) {
   if (window.lastPolyData) renderPolymarketState(window.lastPolyData);
 }
 
-connectStream();
+syncStream();
 </script>
 </body>
 </html>"""
@@ -4495,14 +4516,14 @@ class Handler(BaseHTTPRequestHandler):
             self._html(HTML)
         elif self.path == "/api/state":
             self._json(BOT.get_full_state())
-        elif self.path == "/api/crypto/state":
-            self._json(CRYPTO_BOT.get_dashboard_state())
+        elif self.path.split("?")[0] == "/api/crypto/state":
+            self._json(_lite(CRYPTO_BOT.get_dashboard_state(), self.path, ("trade_snapshots",)))
         elif self.path == "/api/trend/state":
             self._json(trend_paper_state())
         elif self.path == "/api/crypto/export-dataset":
             self._json(CRYPTO_BOT.storage.export_dataset_json())
-        elif self.path == "/api/polymarket/state":
-            self._json(POLY_BOT.get_full_state())
+        elif self.path.split("?")[0] == "/api/polymarket/state":
+            self._json(_lite(POLY_BOT.get_full_state(), self.path, ("markets", "recent_evidence")))
         elif self.path == "/api/polymarket/15m/state":
             self._json(POLY_BOT.btc_15m.get_state())
         elif self.path == "/api/polymarket/live/status":
@@ -4697,6 +4718,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _html(self, content):
         self._send_body(content.encode(), "text/html; charset=utf-8")
+
+
+def _lite(state, path, heavy):
+    """`?lite=1`: leave out the big parts that rarely change (bandwidth, 2026-11-29). The page asks for the
+    full state every 2 minutes and the light one in between, keeping the big parts from the last full reply."""
+    if "lite=1" not in path or not isinstance(state, dict):
+        return state
+    return {k: v for k, v in state.items() if k not in heavy}
 
 
 class SilentThreadingHTTPServer(ThreadingHTTPServer):
