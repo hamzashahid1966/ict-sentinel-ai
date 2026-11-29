@@ -3,6 +3,7 @@ Multi-Crypto Paper Execution Engine (BTC, ETH, SOL, XRP).
 Manages $10 max sizing, round execution on best-edge coin at 2-minute mark, and per-coin win/loss ledger.
 """
 
+import math
 import os
 import time
 import threading
@@ -10,6 +11,7 @@ from typing import Dict, Any, List, Optional, Set
 from datetime import datetime, timezone
 
 from .models import Btc5mRound, Btc5mTrade
+from .day_plan import DayGuard, market_check, review_trade
 from .round_analyzer import MultiCryptoRoundAnalyzer
 
 
@@ -32,16 +34,67 @@ class MultiCryptoPaperScalper:
         # SCALP exits turned the same entries from +$31 (held) into -$40: small wins, big stop-outs.
         self.paper_exit_mode: str = os.environ.get("POLY_PAPER_EXIT", "HOLD").strip().upper()
         # Paper entry strategy. "TREND1" (default, the user's rule, 2026-11-26): BTC only, $1 per round, buy
-        # the side that won the previous 5-minute round if it costs <= 65c, at least 30 s into the round;
+        # the side that won the previous 5-minute round if it costs 50-85c, at least 10 s into the round;
         # cash out once the bid is worth +40% on the stake, otherwise hold to the result. Backtest before
         # building (research/pm_user_rule.py): -6c to -10c per $1 over ~9,500 rounds, so watch it on paper.
-        # "EDGE" = the original model signals with $5 bets. Live mode always uses EDGE.
+        # "EDGE" = the original model signals with $5 bets. In LIVE (real-money) mode TREND1 spends `trend_live_stake`
+        # (dollars) with a fill-or-kill market order (like Polymarket's buy-by-dollars button), never above the cap.
         self.paper_strategy: str = os.environ.get("POLY_PAPER_STRATEGY", "TREND1").strip().upper()
         self.trend_stake: float = 10.0                      # paper stake per trade (user's choice 2026-11-26, was $1)
-        self.trend_max_price: float = 0.65
+        self.trend_live_stake: float = 2.0                  # real-money stake (user's choice 2026-11-29: $5, then $2)
+        self.trend_max_price: float = 0.85                  # user's choice 2026-11-26 (was 0.65)
+        # Skip sides the current round is already moving against. 2026-11-26: raised from 35c to 50c (user's
+        # choice). Backtests: 50-85c beat 35-85c on recorded real prices (+2.2c vs -0.2c per $1, 143 trades)
+        # and over 41 days of minute prices (-6.2c vs -7.7c); research/pm_min50_test.py.
+        self.trend_min_price: float = 0.50
         self.trend_take_profit: float = 0.40
-        self.trend_min_seconds: int = 30
+        self.trend_min_seconds: int = 10                    # decide early, while prices are nearer 50c
+        # Latest entry (user's choice 2026-11-29). Normal entries land 11-15 s in; a bot switched on mid-round
+        # bought at 85 s and 151 s, paying more for less. Past this it sits the round out.
+        self.trend_max_seconds: int = 45
+        # Paper only (2026-11-26 trial): in the last 60 s, sell a trend trade whose bid is under 30c instead of
+        # riding it to zero. On 217 recorded rounds this trimmed losses slightly (-1.9c -> -0.4c per $1),
+        # within normal luck, so it is being watched on paper.
+        self.trend_late_exit_seconds: int = 60
+        # Paper exits in parts (user's choice 2026-11-26): sell half the shares once the trade is +30% on the
+        # stake, then the rest at +45%. Replaces the single +40% cash-out on paper; live keeps +40%.
+        self.trend_half_at: float = 0.30
+        self.trend_rest_at: float = 0.45
+        self.trend_late_exit_price: float = 0.30
+        # Paper exits as resting LIMIT sell orders (user's choice 2026-11-27): right after buying, a sell order
+        # for half the shares waits at the price that makes +30% and one for the rest at +45%. They fill when
+        # a buyer's bid reaches that price, at that price, with no fee (makers pay none). The last-minute rule
+        # still sells at the bid (taker). On 66 recorded live trades this lost $38 instead of $48
+        # (research/pm_limit_exit_test.py): it saves the sell fee, it does not make the rule profitable.
+        self.trend_limit_exits: bool = True
+        # Hold-to-close (user's request 2026-11-28 for paper; 2026-11-29 for live too): no early sells at all,
+        # no limit sells, no last-minute exit, no resting +40% sell order; every trend trade settles at the result.
+        self.trend_hold_to_close: bool = True
+        # LIVE (real money, 2026-11-27, user's request): right after the buy fills, rest a real sell order on
+        # Polymarket at the +40% price, so it sells by itself, even if this computer is asleep. Polymarket's
+        # smallest resting order is 5 shares, so a live trade buys at least `trend_live_min_shares` (~$2.65 to
+        # $4.50 at 50-85c; the user has ~$10 in the account). The bot still settles the rest at the result.
+        self.trend_live_sell_orders: bool = True
+        self.trend_live_min_shares: float = 5.3              # a little over 5 so the buy fee cannot leave < 5
+        self._order_check_at: Dict[str, float] = {}
+        # The user's day plan (2026-11-28, polymarket_sentinel/crypto_5m/day_plan.py): stop for the day at +$25
+        # (00:00-24:00 UTC) or at -$30, cool down 3 rounds after 3 losses in a row (not after wins, 2026-11-29) and then trade only
+        # when the BTC trend agrees; every trade records the market check and, after its round, a review.
+        self.day_guard = DayGuard(300, target=25.0, streak=3, watch_rounds=3, loss_limit=30.0)
+        self.market_minutes: int = 15
+        self._reviews: List[Btc5mTrade] = []
+        self._review_at: Dict[int, float] = {}
+        self._sell_retry_at: Dict[str, float] = {}          # live cash-out that failed: wait before retrying
         self._prev_winner_cache: Dict[int, str] = {}
+        # Settlement (fix 2026-11-28): Polymarket publishes a 5m round's official result 1.5-7 minutes after
+        # the close, but the next trade goes in ~10 s into the next round. So a round is settled at its end
+        # from the order book (decided seconds after the close), or, if the book is still undecided after
+        # `settle_wait_seconds`, from the bot's own start price. Both are checked against the official result
+        # when it appears and the trade is corrected if they differ (one trade on 2026-11-28 was booked as a
+        # loss with a start price $63 off the official one).
+        self.settle_wait_seconds: int = 60
+        self._unverified: List[Btc5mTrade] = []
+        self._verify_at: Dict[int, float] = {}
         self.waiting_for_next_round: bool = False
         self.target_round_ts: int = 0
         self.stagger_interval_seconds: float = 15.0  # Condition timer: at least 15s gap between entering 2 coins
@@ -62,7 +115,9 @@ class MultiCryptoPaperScalper:
             self._watchdog_thread.start()
 
     @staticmethod
-    def calculate_polymarket_fee(shares: float, price: float, fee_rate: float = 0.07) -> float:
+    def calculate_polymarket_fee(shares: float, price: float, fee_rate: float = 0.05) -> float:
+        # 0.05 = Polymarket's real taker rate on BTC 5m/15m markets (fee schedule; was 0.07 here until 2026-11-29,
+        # checked against the first live trades: $5 at 58c cost $0.10 in fees, not $0.15)
         """
         Official Polymarket dynamic parabolic taker fee formula:
         fee = shares * fee_rate * price * (1.0 - price)
@@ -198,6 +253,14 @@ class MultiCryptoPaperScalper:
             self.active_trades.clear()
             self.rejected_rounds.clear()
             self.trade_history = []
+            old_guard = self.day_guard
+            self.day_guard = DayGuard(300, target=self.day_guard.target, streak=self.day_guard.streak,
+                                      watch_rounds=self.day_guard.watch_rounds, enabled=self.day_guard.enabled,
+                                      loss_limit=self.day_guard.loss_limit)
+            self.day_guard.path = old_guard.path                # a reset starts the day plan fresh too
+            self.day_guard._save()
+            self._reviews = []
+            self._unverified = []
             self.is_enabled = False
             self.waiting_for_next_round = False
             self.target_round_ts = 0
@@ -212,6 +275,8 @@ class MultiCryptoPaperScalper:
         """
         self.last_tick_time = time.time()
         analysis = self.analyzer.analyze_all_coins()
+        self._verify_results()
+        self._run_reviews()
 
         with self.lock:
             self.last_analysis = analysis
@@ -246,8 +311,9 @@ class MultiCryptoPaperScalper:
             time_since_last_entry = now_time - self.last_entry_time
             can_stagger_enter = (len(self.active_trades) == 0) or (time_since_last_entry >= self.stagger_interval_seconds)
 
-            if (self.is_enabled and self.trading_mode != "LIVE" and self.paper_strategy == "TREND1"
-                    and not self.waiting_for_next_round and len(self.active_trades) == 0 and self.balance >= self.trend_stake + 0.05):
+            if (self.is_enabled and self.paper_strategy == "TREND1"
+                    and not self.waiting_for_next_round and len(self.active_trades) == 0
+                    and self.balance >= (self.trend_live_stake if self.trading_mode == "LIVE" else self.trend_stake) + 0.05):
                 self._trend1_entry(analysis.get("coins", {}), cur_round_ts, now_ts)
             elif self.is_enabled and not self.waiting_for_next_round and len(self.active_trades) < self.max_concurrent_trades and self.balance >= 5.0 and can_stagger_enter:
                 all_coins = analysis.get("coins", {})
@@ -285,6 +351,261 @@ class MultiCryptoPaperScalper:
 
             return self.get_state()
 
+    # ------------------------------------------------------------ live resting sell order
+    def _live_spend(self, px: float) -> float:
+        """Dollars a live trend trade spends: the stake, or enough for Polymarket's 5-share order minimum."""
+        if not self.trend_live_sell_orders or self.trend_hold_to_close:
+            return self.trend_live_stake                         # no resting sell order: no 5-share minimum
+        return max(self.trend_live_stake, math.ceil(self.trend_live_min_shares * px * 100) / 100)
+
+    def _place_live_sell_order(self, trade: Btc5mTrade, token_id: str):
+        """Right after a live buy: rest a real SELL order for all its shares at the +40% price."""
+        trade.sell_token_id = token_id
+        if not self.trend_live_sell_orders or self.trend_hold_to_close:
+            return                                              # hold to the result: no sell order
+        target = self._limit_price(trade, self.trend_take_profit)
+        why = None
+        if target is None:
+            why = "the +40% price would be over 99c, so it holds to the result"
+        else:
+            res = self.live_executor.execute_live_limit_sell(token_id, trade.shares, target)
+            if res.get("ok"):
+                trade.sell_order_id, trade.sell_order_price = res["order_id"], target
+                trade.sell_order_shares, trade.limit_sold_shares = float(res.get("shares") or trade.shares), 0.0
+                trade.reason += f" | Sell order waiting on Polymarket: {trade.sell_order_shares:g} shares at {target * 100:.0f}c (+40%)."
+                if self.activity_callback:
+                    try:
+                        self.activity_callback("5M_SCALP", f"LIVE sell order placed: {trade.sell_order_shares:g} shares at {target * 100:.0f}c",
+                                               f"Order {res['order_id']} rests on Polymarket and fills by itself at +40%.", "LIVE_TRADE")
+                    except Exception:
+                        pass
+                return
+            why = str(res.get("reason"))
+        trade.reason += f" | No sell order ({why}); the bot sells at +40% itself."
+        if self.activity_callback:
+            try:
+                self.activity_callback("5M_SCALP", "LIVE sell order not placed", f"{why}. The bot will sell at +40% itself.", "warning")
+            except Exception:
+                pass
+
+    def _sync_live_sell_order(self, sym: str, trade: Btc5mTrade, final: bool = False) -> bool:
+        """Book whatever the resting sell order has filled since the last look. final=True (round over):
+        cancel what is left first. Returns True if the whole trade is now sold and closed."""
+        oid = getattr(trade, "sell_order_id", None)
+        if not oid or not self.live_executor:
+            return False
+        now = time.time()
+        if not final and now < self._order_check_at.get(oid, 0):
+            return False
+        self._order_check_at[oid] = now + 2.0
+        if final:
+            self.live_executor.cancel_live_order(oid)
+        info = self.live_executor.get_order_fill(oid)
+        if not info.get("ok"):
+            return False
+        new = min(info["matched"], trade.sell_order_shares) - trade.limit_sold_shares
+        if new > 1e-6:
+            price = trade.sell_order_price
+            frac = min(1.0, new / trade.shares) if trade.shares > 0 else 1.0
+            part_cost, part_comm = trade.cost * frac, trade.commission * frac
+            part_pnl = new * price - part_cost - part_comm            # makers pay no fee
+            trade.shares = max(0.0, trade.shares - new)
+            trade.cost -= part_cost
+            trade.commission -= part_comm
+            trade.limit_sold_shares += new
+            trade.closed_early = True
+            trade.partial_pnl = getattr(trade, "partial_pnl", 0.0) + part_pnl
+            self.balance = round(self.balance + new * price, 4)
+            self.realized_pnl = round(self.realized_pnl + part_pnl, 4)
+        if final:
+            trade.sell_order_id = None
+        if trade.shares <= 0.01:                                   # all sold by the order
+            self._order_check_at.pop(oid, None)
+            trade.pnl = round(getattr(trade, "partial_pnl", 0.0), 2)
+            trade.status = "WON" if trade.pnl >= 0 else "LOST"
+            trade.settlement_price = trade.sell_order_price
+            trade.reason += f" | Sell order filled at {trade.sell_order_price * 100:.0f}c (no fee): {trade.pnl:+.2f}$."
+            self.trade_history.insert(0, trade)
+            self.active_trades.pop(sym, None)
+            self._trade_closed(trade)
+            if self.activity_callback:
+                try:
+                    self.activity_callback("5M_SCALP", f"🎯 LIVE sell order filled: {sym} ({trade.pnl:+.2f}$)", trade.reason,
+                                           "success" if trade.pnl >= 0 else "warning")
+                except Exception:
+                    pass
+            return True
+        return False
+
+    # ------------------------------------------------------------ day plan: closed trades and reviews
+    def _trade_closed(self, trade: Btc5mTrade):
+        """A trend trade has closed: count it for the day plan and queue its review for after the round."""
+        if not trade.reason.startswith("[TREND1"):
+            return
+        try:
+            round_ts = int(trade.round_id.split("-")[-1])
+        except ValueError:
+            return
+        msg = self.day_guard.record(trade.pnl, time.time(), round_ts)
+        self._reviews.append(trade)
+        del self._reviews[:-30]
+        if msg and self.activity_callback:
+            try:
+                self.activity_callback("5M_SCALP", "Day plan: " + msg.split(":")[0], msg, "accent")
+            except Exception:
+                pass
+
+    def _run_reviews(self, now: Optional[float] = None):
+        """Review each closed trade once its round is over: where it closed, candles, sell early or not."""
+        now = time.time() if now is None else now
+        for trade in list(self._reviews):
+            try:
+                round_ts = int(trade.round_id.split("-")[-1])
+            except ValueError:
+                self._reviews.remove(trade)
+                continue
+            if now < round_ts + 300 + 15 or now < self._review_at.get(id(trade), 0):
+                continue
+            self._review_at[id(trade)] = now + 20
+            winner = self._previous_winner(round_ts)
+            if winner is None and now < round_ts + 300 + 900:
+                continue                                         # result not out yet: try again soon
+            snap = trade.entry_snapshot or {"shares": trade.shares, "cost": trade.cost, "commission": trade.commission}
+            try:
+                trade.review = review_trade(trade.outcome, round_ts, 300, winner, trade.pnl, snap,
+                                            bool(trade.closed_early), trade.market_check)
+            except Exception:
+                continue
+            self._reviews.remove(trade)
+            self._review_at.pop(id(trade), None)
+
+    def _limit_price(self, trade: Btc5mTrade, pct: float) -> Optional[float]:
+        """Price (whole cents, rounded up) at which a no-fee sell of the shares held makes +pct on the stake
+        still held; None if that is above 99c (no such order can be placed)."""
+        if trade.shares <= 0:
+            return None
+        cents = math.ceil(((trade.cost + trade.commission + pct * trade.cost) / trade.shares) * 100 - 1e-9)
+        return cents / 100 if cents <= 99 else None
+
+    def _sell_half(self, symbol: str, trade: Btc5mTrade, bid: float, maker: bool = False):
+        """Paper: sell half of an open trend trade at the bid (or, for a filled limit order, at its price with
+        no fee) and book that part's profit now."""
+        sold = trade.shares / 2
+        exit_fee = 0.0 if maker else self.calculate_polymarket_fee(sold, bid)
+        proceeds = sold * bid - exit_fee
+        part_cost, part_comm = trade.cost / 2, trade.commission / 2
+        part_pnl = proceeds - part_cost - part_comm
+        trade.shares -= sold
+        trade.cost -= part_cost
+        trade.commission -= part_comm
+        trade.half_sold = True
+        trade.closed_early = True
+        trade.partial_pnl = getattr(trade, "partial_pnl", 0.0) + part_pnl
+        self.balance = round(self.balance + proceeds, 4)
+        self.realized_pnl = round(self.realized_pnl + part_pnl, 4)
+        self.total_commissions_paid = round(self.total_commissions_paid + exit_fee, 4)
+        trade.reason += f" | Sold half at {bid * 100:.0f}c{' (limit, no fee)' if maker else ''} ({part_pnl:+.2f}$)"
+        if self.activity_callback:
+            try:
+                self.activity_callback("5M_SCALP", f"Trend rule: {'limit sell filled, half' if maker else 'sold half'} on {symbol} at {bid * 100:.0f}c (+30%)",
+                                       f"Banked {part_pnl:+.2f}$ on {sold:.2f} shares; the other half waits for +45%.",
+                                       "success")
+            except Exception:
+                pass
+
+    @staticmethod
+    def _official_winner(m: Any) -> Optional[str]:
+        """Polymarket's official result: from the published start and end prices (Up wins when the end price is
+        at or above the start), or a closed market's winner. None until Polymarket has published it."""
+        if not isinstance(m, dict) or not m.get("found"):
+            return None
+        ptb, fin = m.get("price_to_beat"), m.get("final_price")
+        if isinstance(ptb, (int, float)) and isinstance(fin, (int, float)) and ptb > 0 and fin > 0:
+            return "UP" if fin >= ptb else "DOWN"
+        if m.get("closed") is True and m.get("winning_outcome") in ("UP", "DOWN"):
+            return m["winning_outcome"]
+        return None
+
+    @staticmethod
+    def _market_winner(m: Any) -> Optional[str]:
+        """The winner the market shows before the official result: the book sits near 0/1 seconds after the
+        close. None while it is still undecided."""
+        if not isinstance(m, dict) or not m.get("found"):
+            return None
+        win = m.get("winning_outcome")
+        if win in ("UP", "DOWN"):
+            return win
+        up = m.get("price_up")
+        if not isinstance(up, (int, float)) or 0.1 < float(up) < 0.9:
+            return None
+        return "UP" if float(up) >= 0.5 else "DOWN"
+
+    def _verify_results(self, now: Optional[float] = None):
+        """Check trades settled before the official result was out; correct any that were booked wrong."""
+        now = time.time() if now is None else now
+        for trade in list(self._unverified):
+            try:
+                round_ts = int(trade.round_id.split("-")[-1])
+            except ValueError:
+                self._unverified.remove(trade)
+                continue
+            if now < self._verify_at.get(id(trade), 0):
+                continue
+            self._verify_at[id(trade)] = now + 20
+            try:
+                m = self.analyzer.fetch_polymarket_market(trade.symbol, round_ts)
+            except Exception:
+                m = None
+            official = self._official_winner(m)
+            if official is None:
+                if now > round_ts + 300 + 3600:                  # give up after an hour
+                    self._unverified.remove(trade)
+                    self._verify_at.pop(id(trade), None)
+                    trade.reason += " | Official result not found within an hour; kept as booked."
+                continue
+            with self.lock:
+                self._apply_official(trade, official, m, round_ts)
+            if trade in self._unverified:
+                self._unverified.remove(trade)
+            self._verify_at.pop(id(trade), None)
+
+    def _apply_official(self, trade: Btc5mTrade, official: str, m: Dict[str, Any], round_ts: int):
+        """Confirm a booked trade, or correct its result, balance, P&L and day plan to the official result."""
+        ptb, fin = m.get("price_to_beat"), m.get("final_price")
+        prices = (f" (start ${ptb:,.2f}, end ${fin:,.2f})"
+                  if isinstance(ptb, (int, float)) and isinstance(fin, (int, float)) else "")
+        self._prev_winner_cache[round_ts] = official
+        if official == trade.booked_winner:
+            trade.result_basis = "official"
+            trade.reason += f" | Confirmed by Polymarket's official result: {official} won{prices}."
+            return
+        delta = round(trade.shares, 2) if official == trade.outcome else -round(trade.shares, 2)
+        old = trade.pnl
+        trade.pnl = round(trade.pnl + delta, 2)
+        trade.status = "WON" if official == trade.outcome or trade.pnl >= 0 else "LOST"
+        if trade.mode != "LIVE":                                # live balance comes from the wallet
+            self.balance = round(self.balance + delta, 2)
+            self.peak_balance = max(self.peak_balance, self.balance)
+        self.realized_pnl = round(self.realized_pnl + delta, 2)
+        trade.booked_winner, trade.result_basis = official, "official"
+        trade.reason += (f" | CORRECTED by Polymarket's official result: {official} won{prices}; "
+                         f"P&L {old:+.2f}$ -> {trade.pnl:+.2f}$.")
+        msg = None
+        if trade.reason.startswith("[TREND1"):
+            msg = self.day_guard.correct(old, trade.pnl, round_ts)
+            if trade.review is not None:                        # redo the review with the right result
+                trade.review = None
+                if trade not in self._reviews:
+                    self._reviews.append(trade)
+        if self.activity_callback:
+            try:
+                self.activity_callback("5M_SCALP", f"5M result corrected: {trade.symbol} {trade.status} "
+                                       f"({trade.pnl:+.2f}$)", trade.reason, "warning")
+                if msg:
+                    self.activity_callback("5M_SCALP", "Day plan: " + msg.split(":")[0], msg, "accent")
+            except Exception:
+                pass
+
     def _previous_winner(self, round_ts: int) -> Optional[str]:
         """'UP' / 'DOWN' for the BTC round that started at round_ts (from Polymarket; the book sits near
         0/1 once a round has ended, so it is known seconds after the close). None if not known yet."""
@@ -294,14 +615,9 @@ class MultiCryptoPaperScalper:
             m = self.analyzer.fetch_polymarket_market("BTC", round_ts)
         except Exception:
             return None
-        if not m or not m.get("found"):
+        win = self._official_winner(m) or self._market_winner(m)
+        if win is None:
             return None
-        win = m.get("winning_outcome")
-        if not win:
-            up = m.get("price_up")
-            if up is None or 0.1 < float(up) < 0.9:            # not decided yet
-                return None
-            win = "UP" if float(up) >= 0.5 else "DOWN"
         self._prev_winner_cache[round_ts] = win
         if len(self._prev_winner_cache) > 50:
             self._prev_winner_cache.pop(min(self._prev_winner_cache))
@@ -313,41 +629,102 @@ class MultiCryptoPaperScalper:
         key = f"{cur_round_ts}_TREND1"
         if not rd or key in self.rejected_rounds or now_ts < cur_round_ts + self.trend_min_seconds:
             return
-        if now_ts > cur_round_ts + 240:                         # too late in the round
-            return
         if any(t.round_id.split("-")[-1] == str(cur_round_ts) for t in self.trade_history):
+            return
+        if now_ts > cur_round_ts + self.trend_max_seconds:      # joined late (switched on mid-round)
+            self.rejected_rounds.add(key)
+            if self.activity_callback:
+                self.activity_callback("5M_SCALP", "Trend rule: skip round (joined late)",
+                                       f"{now_ts - cur_round_ts} s into the round; the rule only buys in the first "
+                                       f"{self.trend_max_seconds} s. Waiting for the next round.", "info")
             return
         if getattr(rd, "price_source", "gamma") != "clob":
             return                                              # no live book: no honest fill price
         prev = self._previous_winner(cur_round_ts - 300)
         if prev is None:
             return                                              # try again next tick
+        block = self.day_guard.blocked(now_ts, cur_round_ts)
+        if block:
+            self.rejected_rounds.add(key)                       # sit this round out (logged when it started)
+            return
         px = round(rd.market_price_up if prev == "UP" else rd.market_price_down, 3)
-        if not 0.0 < px <= self.trend_max_price:
+        if not self.trend_min_price <= px <= self.trend_max_price:
+            self.rejected_rounds.add(key)
+            why = (f"above the {self.trend_max_price * 100:.0f}c cap" if px > self.trend_max_price else
+                   f"below the {self.trend_min_price * 100:.0f}c minimum (this round is already moving the other way)")
+            if self.activity_callback:
+                self.activity_callback("5M_SCALP", f"Trend rule: skip round ({prev} costs {px * 100:.0f}c)",
+                                       f"Previous round won by {prev}; price {why}.", "info")
+            return
+        mc = market_check(prev, self.market_minutes, now=now_ts)
+        resuming = self.day_guard.enabled and self.day_guard.need_agree
+        if resuming and not mc.get("agrees"):
             self.rejected_rounds.add(key)
             if self.activity_callback:
-                self.activity_callback("5M_SCALP", f"Trend rule: skip round ({prev} costs {px * 100:.0f}c > 65c)",
-                                       "Previous round won by " + prev + "; price above the 65c cap.", "info")
+                self.activity_callback("5M_SCALP", f"Day plan: skip round, the market does not agree with {prev} yet",
+                                       f"Cool-down is over; the bot waits for the BTC trend to point the same way. {mc['text']}",
+                                       "info")
             return
-        shares = round(self.trend_stake / px, 2)
+        live = self.trading_mode == "LIVE"
+        order_id = None
+        if live:
+            if not (self.live_executor and self.live_executor.is_live_enabled):
+                return
+            spend = self._live_spend(px)
+            if spend * 1.03 > self.balance:                     # stake plus fee headroom
+                return
+            token_id = None
+            if getattr(rd, "clob_token_ids", None) and len(rd.clob_token_ids) >= 2:
+                token_id = rd.clob_token_ids[0] if prev == "UP" else rd.clob_token_ids[1]
+            if not token_id:
+                ids = (self.analyzer.fetch_polymarket_market("BTC", cur_round_ts) or {}).get("clob_token_ids")
+                if ids and len(ids) >= 2:
+                    token_id = ids[0] if prev == "UP" else ids[1]
+            self.rejected_rounds.add(key)                       # one attempt per round, filled or not
+            if not token_id:
+                return
+            res = self.live_executor.execute_live_market_buy(token_id=str(token_id), usdc_amount=spend,
+                                                             max_price=self.trend_max_price)
+            if not res.get("ok"):
+                if self.activity_callback:
+                    self.activity_callback("5M_SCALP", "Trend rule LIVE order not filled", str(res.get("reason")), "warning")
+                return
+            px = round(float(res.get("price") or px), 4)
+            shares = float(res.get("shares") or round(spend / px, 4))
+            order_id = res.get("order_id")
+        else:
+            shares = round(self.trend_stake / px, 2)
         cost = round(shares * px, 4)
         commission = self.calculate_polymarket_fee(shares, px)
-        if cost + commission > self.balance:
+        if not live and cost + commission > self.balance:
             return
         self.rejected_rounds.add(key)                           # one trade per round
         self.last_entry_time = time.time()
         self.balance = round(self.balance - cost - commission, 4)
         self.total_commissions_paid = round(self.total_commissions_paid + commission, 4)
-        reason = (f"[TREND1 $1] Previous round won by {prev}; buy {prev} @ {px * 100:.0f}c (cap 65c). "
-                  f"Cash out at +40%, else hold to the result.")
+        tag = f"[TREND1 LIVE ${cost:.2f}]" if live else f"[TREND1 ${self.trend_stake:g}]"
+        reason = (f"{tag} Previous round won by {prev}; buy {prev} @ {px * 100:.0f}c "
+                  f"({self.trend_min_price * 100:.0f}-{self.trend_max_price * 100:.0f}c). "
+                  + ("Hold to the result: no early sells (hold-to-close)." if self.trend_hold_to_close else
+                     "Cash out at +40%, else hold to the result." if live or not self.trend_limit_exits else
+                     "Limit sells wait: half at +30%, the rest at +45%; last minute under 30c sells; else hold.")
+                  + (f" [LIVE ORDER: {order_id}]" if order_id else ""))
         self.active_trades["BTC"] = Btc5mTrade(
             id=len(self.trade_history) + 1, round_id=rd.round_id, action="BUY", outcome=prev, shares=shares,
             entry_price=px, cost=cost, pnl=0.0, timestamp=datetime.now(timezone.utc).isoformat(), reason=reason,
-            symbol="BTC", commission=commission, status="OPEN", mode="PAPER")
+            symbol="BTC", commission=commission, status="OPEN", order_id=order_id, mode="LIVE" if live else "PAPER",
+            market_check=mc, entry_snapshot={"shares": shares, "cost": cost, "commission": commission})
+        if resuming:
+            self.day_guard.resumed()
+            if self.activity_callback:
+                self.activity_callback("5M_SCALP", "Day plan: back to trading", f"The market agrees with {prev}. {mc['text']}", "info")
+        if live:
+            self._place_live_sell_order(self.active_trades["BTC"], str(token_id))
         if self.activity_callback:
             try:
-                self.activity_callback("5M_SCALP", f"Trend rule entered: BUY {prev} on BTC @ {px * 100:.0f}c",
-                                       f"$1 stake ({shares} shares), fee ${commission:.3f}. {reason}", "accent")
+                self.activity_callback("5M_SCALP", f"Trend rule entered{' LIVE' if live else ''}: BUY {prev} on BTC @ {px * 100:.0f}c",
+                                       f"${cost:.2f} ({shares} shares), fee ${commission:.3f}. {reason}",
+                                       "LIVE_TRADE" if live else "accent")
             except Exception:
                 pass
 
@@ -510,9 +887,17 @@ class MultiCryptoPaperScalper:
             watchdog_expired = (time_since_entry >= 330.0)
 
             if round_changed or round_timer_zero or watchdog_expired:
-                # 1. Fetch real Polymarket Gamma resolution for full parity
-                poly_res = self.analyzer.fetch_polymarket_market(coin, round_ts)
-                winning_outcome = poly_res.get("winning_outcome")
+                if trade.mode == "LIVE" and getattr(trade, "sell_order_id", None):
+                    if self._sync_live_sell_order(sym, trade, final=True):   # cancel the rest, book its fills
+                        continue                                           # fully sold by the order
+                # 1. Official result if Polymarket has published it (1.5-7 min after the close), else the
+                #    order book's (decided seconds after the close); both are better than our own start price.
+                poly_res = self.analyzer.fetch_polymarket_market(coin, round_ts) or {}
+                official_winner = self._official_winner(poly_res)
+                winning_outcome = official_winner or self._market_winner(poly_res)
+                basis = "official" if official_winner else ("order book" if winning_outcome else "own price")
+                if not winning_outcome and now_ts < round_ts + 300 + self.settle_wait_seconds:
+                    continue                                        # book still undecided: wait a little
 
                 # Prefer official price_to_beat from Polymarket if present
                 official_strike = poly_res.get("price_to_beat")
@@ -537,11 +922,15 @@ class MultiCryptoPaperScalper:
                     winning_outcome = "UP" if final_px >= strike_px else "DOWN"
 
                 trade.settlement_price = final_px
+                trade.booked_winner, trade.result_basis = winning_outcome, basis
+                source_label = {"official": "Polymarket official result",
+                                "order book": "the order book (checked later against the official result)",
+                                "own price": f"own price ${final_px:,.4f} (checked later against the official result)"}[basis]
                 if trade.outcome == winning_outcome:
                     payout = round(trade.shares * 1.0, 2)
                     pnl = round(payout - trade.cost - trade.commission, 2)
                     trade.status = "WON"
-                    trade.pnl = pnl
+                    trade.pnl = round(pnl + getattr(trade, "partial_pnl", 0.0), 2)
                     if self.trading_mode == "LIVE" and self.live_executor:
                         acc = self.live_executor.get_account_status()
                         live_bal = float(acc.get("usdc_balance", 0)) if (acc.get("connected") and acc.get("usdc_balance") is not None) else 0.0
@@ -552,23 +941,25 @@ class MultiCryptoPaperScalper:
                     else:
                         self.balance = round(self.balance + payout, 2)
                     self.realized_pnl = round(self.realized_pnl + pnl, 2)
-                    source_label = "Polymarket Contract" if poly_res.get("winning_outcome") else f"TWAP ${final_px:,.4f}"
                     trade.reason += f" | Settled via {source_label}: Strike ${strike_px:,.4f} -> {winning_outcome} WON (+${pnl:.2f}, fee ${trade.commission:.3f})."
                 else:
                     pnl = round(-trade.cost - trade.commission, 2)
-                    trade.status = "LOST"
-                    trade.pnl = pnl
+                    trade.pnl = round(pnl + getattr(trade, "partial_pnl", 0.0), 2)
+                    trade.status = "WON" if trade.pnl >= 0 else "LOST"
                     if self.trading_mode == "LIVE" and self.live_executor:
                         acc = self.live_executor.get_account_status()
                         if acc.get("connected") and acc.get("usdc_balance") is not None:
                             self.balance = round(float(acc.get("usdc_balance")), 2)
                     self.realized_pnl = round(self.realized_pnl + pnl, 2)
-                    source_label = "Polymarket Contract" if poly_res.get("winning_outcome") else f"TWAP ${final_px:,.4f}"
                     trade.reason += f" | Settled via {source_label}: Strike ${strike_px:,.4f} -> {winning_outcome} WON (-${abs(pnl):.2f}, incl fee ${trade.commission:.3f})."
 
                 self.peak_balance = max(self.peak_balance, self.balance)
                 self.trade_history.insert(0, trade)
                 settled_symbols.append(sym)
+                if basis != "official":
+                    self._unverified.append(trade)
+                    del self._unverified[:-30]
+                self._trade_closed(trade)
 
                 if self.activity_callback:
                     try:
@@ -596,6 +987,12 @@ class MultiCryptoPaperScalper:
             c_round = coins_data.get(sym)
             if not c_round:
                 continue
+            try:
+                c_start = getattr(c_round, "start_time", None)
+                if isinstance(c_start, (int, float)) and c_start > int(trade.round_id.split("-")[-1]):
+                    continue                                    # prices are for a later round: waiting to settle
+            except ValueError:
+                pass
 
             cur_px = c_round.market_price_up if trade.outcome == "UP" else c_round.market_price_down
             top_bid = 0.0
@@ -631,6 +1028,17 @@ class MultiCryptoPaperScalper:
             # On live Polymarket CLOB, early cashouts require a real counterparty bid.
             # Never exit early on theoretical prices if no marketable bid exists.
             # Hold to resolution for guaranteed 100¢ ($1.00) settlement payout without spread penalty.
+            if trade.mode == "LIVE" and trade.reason.startswith("[TREND1") and getattr(trade, "sell_order_id", None):
+                self._sync_live_sell_order(sym, trade)                  # the order on Polymarket does the selling
+                continue
+            if trade.mode == "LIVE" and trade.reason.startswith("[TREND1"):
+                if self.trend_hold_to_close:
+                    continue                                     # held to the result, like paper
+                if top_bid > 0:                                  # the user's rule: +40% on the stake, else hold
+                    value = trade.shares * top_bid - self.calculate_polymarket_fee(trade.shares, top_bid)
+                    if value - trade.cost - trade.commission >= self.trend_take_profit * trade.cost:
+                        self.cashout_trade(sym, reason="TREND1_TAKE_PROFIT", exit_price=top_bid)
+                continue
             if trade.mode == "LIVE":
                 if top_bid > 0:
                     floating_val = round(trade.shares * top_bid, 2)
@@ -658,11 +1066,34 @@ class MultiCryptoPaperScalper:
                 continue
 
             # --- PAPER SIMULATION EXECUTION RULES ---
+            if trade.reason.startswith("[TREND1") and self.trend_hold_to_close:
+                continue                                         # hold-to-close trial: settle at the result
+            if trade.reason.startswith("[TREND1") and top_bid > 0 and self.trend_limit_exits:
+                if not getattr(trade, "half_sold", False):
+                    t1 = self._limit_price(trade, self.trend_half_at)
+                    if t1 is not None and top_bid >= t1:
+                        self._sell_half(sym, trade, t1, maker=True)     # resting order for half filled at t1
+                if getattr(trade, "half_sold", False):
+                    t2 = self._limit_price(trade, self.trend_rest_at)
+                    if t2 is not None and top_bid >= t2:              # resting order for the rest filled at t2
+                        self.cashout_trade(sym, reason="TREND1_LIMIT_SELL", exit_price=t2, maker=True)
+                        continue
+                if sec_rem <= self.trend_late_exit_seconds and top_bid < self.trend_late_exit_price:
+                    self.cashout_trade(sym, reason="TREND1_LATE_EXIT", exit_price=top_bid)   # cancel orders, sell at bid
+                continue                                         # otherwise the orders keep waiting
             if trade.reason.startswith("[TREND1") and top_bid > 0:
-                outlay = trade.cost + trade.commission            # the user's rule: cash out at +40% on the stake
+                outlay = trade.cost + trade.commission
                 value = trade.shares * top_bid - self.calculate_polymarket_fee(trade.shares, top_bid)
-                if value - outlay >= self.trend_take_profit * trade.cost:   # +40% on the $1 stake, after fees
-                    self.cashout_trade(sym, reason="TREND1_TAKE_PROFIT", exit_price=top_bid)
+                gain = (value - outlay) / trade.cost if trade.cost > 0 else 0.0   # on the stake still held, after fees
+                if not getattr(trade, "half_sold", False):
+                    if gain >= self.trend_half_at:
+                        self._sell_half(sym, trade, top_bid)     # +30%: bank half the shares
+                        continue
+                elif gain >= self.trend_rest_at:
+                    self.cashout_trade(sym, reason="TREND1_TAKE_PROFIT", exit_price=top_bid)   # +45%: sell the rest
+                    continue
+                if sec_rem <= self.trend_late_exit_seconds and top_bid < self.trend_late_exit_price:
+                    self.cashout_trade(sym, reason="TREND1_LATE_EXIT", exit_price=top_bid)
                 continue                                         # otherwise hold to the result
             if self.paper_exit_mode != "SCALP":
                 continue                    # HOLD: no early exits; settles at the 5-minute result
@@ -708,9 +1139,42 @@ class MultiCryptoPaperScalper:
             elif cur_px <= sl_cutoff:
                 self.cashout_trade(sym, reason="AUTO_STOP_LOSS", exit_price=cur_px)
 
-    def cashout_trade(self, symbol: str, reason: str = "MANUAL", exit_price: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def cashout_trade(self, symbol: str, reason: str = "MANUAL", exit_price: Optional[float] = None,
+                      maker: bool = False) -> Optional[Dict[str, Any]]:
         """Allows selling/cashing out an active trade early at the current live floating market odds."""
         cb_payload = None
+        already_sold = False
+        t0 = self.active_trades.get(symbol)
+        if t0 is not None and t0.mode == "LIVE" and t0.reason.startswith("[TREND1"):
+            # Real money: market sell sized in shares; record the cash-out only if the exchange confirms it.
+            if time.time() < self._sell_retry_at.get(symbol, 0):
+                return {"ok": False, "reason": "waiting before retrying a failed sale"}
+            token_id = None
+            c_round = (self.last_analysis or {}).get("coins", {}).get(symbol) if self.last_analysis else None
+            if c_round and getattr(c_round, "clob_token_ids", None) and len(c_round.clob_token_ids) >= 2:
+                token_id = c_round.clob_token_ids[0] if t0.outcome == "UP" else c_round.clob_token_ids[1]
+            ref = exit_price
+            if ref is None and c_round is not None:              # the Cash out button: sell at today's best bid
+                bid = c_round.bid_up if t0.outcome == "UP" else c_round.bid_down
+                ref = float(bid) if bid else None                # (user's choice 2026-11-29: also at a loss)
+            if not (token_id and self.live_executor):
+                res = {"ok": False, "reason": "no token id for the sale"}
+            elif ref is None:
+                res = {"ok": False, "reason": "no live bid for this side right now"}
+            else:
+                res = self.live_executor.execute_live_market_sell(str(token_id), t0.shares, max(0.01, ref - 0.02))
+            if not res.get("ok"):
+                self._sell_retry_at[symbol] = time.time() + 15
+                if self.activity_callback:
+                    try:
+                        self.activity_callback("5M_SCALP", f"Live cash-out not filled: {symbol}",
+                                               f"{res.get('reason')} Still holding; it settles at the result.", "warning")
+                    except Exception:
+                        pass
+                return {"ok": False, "symbol": symbol, "reason": res.get("reason")}
+            already_sold = True
+            if res.get("price"):
+                exit_price = float(res["price"])
         with self.lock:
             trade = self.active_trades.get(symbol)
             if not trade:
@@ -729,7 +1193,7 @@ class MultiCryptoPaperScalper:
                             cur_px = live_bid
 
             # LIVE SELL EXECUTION
-            if trade.mode == "LIVE" and self.live_executor and self.live_executor.is_live_enabled:
+            if trade.mode == "LIVE" and not already_sold and self.live_executor and self.live_executor.is_live_enabled:
                 token_id = None
                 if self.last_analysis and "coins" in self.last_analysis:
                     c_round = self.last_analysis["coins"].get(symbol)
@@ -747,12 +1211,13 @@ class MultiCryptoPaperScalper:
                         logger.error(f"Live cashout sell failed for {symbol}: {ex}")
 
             floating_val = round(trade.shares * cur_px, 2)
-            exit_comm = self.calculate_polymarket_fee(trade.shares, cur_px)
+            exit_comm = 0.0 if maker else self.calculate_polymarket_fee(trade.shares, cur_px)   # makers pay no fee
             pnl = round(floating_val - trade.cost - trade.commission - exit_comm, 2)
+            total_pnl = round(pnl + getattr(trade, "partial_pnl", 0.0), 2)   # include a half sold earlier
 
             trade.settlement_price = cur_px
-            trade.status = "WON" if pnl >= 0 else "LOST"
-            trade.pnl = pnl
+            trade.status = "WON" if total_pnl >= 0 else "LOST"
+            trade.pnl = total_pnl
             self.balance = round(self.balance + floating_val - exit_comm, 2)
             self.peak_balance = max(self.peak_balance, self.balance)
             self.realized_pnl = round(self.realized_pnl + pnl, 2)
@@ -767,6 +1232,10 @@ class MultiCryptoPaperScalper:
                 trade.reason += f" | ⚡ 1-Minute Quick-Pop Cashout @ {cur_px*100:.0f}¢: Banked +${pnl:.2f} ({pct_str})."
                 title = f"⚡ 1-Minute Quick-Pop: {trade.symbol} (+${pnl:.2f})"
                 lvl = "success"
+            elif reason == "TREND1_LIMIT_SELL":
+                trade.reason += f" | Limit sell filled @ {cur_px*100:.0f}¢ (no fee): {'+' if pnl >= 0 else ''}${pnl:.2f} on the rest."
+                title = f"🎯 Limit sell filled: {trade.symbol} ({'+' if total_pnl >= 0 else ''}${total_pnl:.2f})"
+                lvl = "success" if total_pnl >= 0 else "warning"
             elif reason == "AUTO_STOP_LOSS":
                 trade.reason += f" | Auto Stop-Loss Bailout @ {cur_px*100:.0f}¢: Salvaged ${floating_val:.2f} (Loss capped at -${abs(pnl):.2f})."
                 title = f"🛡️ Auto Stop-Loss Bailout: {trade.symbol} (-${abs(pnl):.2f})"
@@ -776,8 +1245,10 @@ class MultiCryptoPaperScalper:
                 title = f"💰 Early Cashout: {trade.symbol} ({'+' if pnl>=0 else ''}${pnl:.2f})"
                 lvl = "success" if pnl >= 0 else "warning"
 
+            trade.closed_early = True
             self.trade_history.insert(0, trade)
             del self.active_trades[symbol]
+            self._trade_closed(trade)
 
             cb_payload = ("5M_SCALP", title, trade.reason, lvl)
 
@@ -906,7 +1377,8 @@ class MultiCryptoPaperScalper:
                 "timestamp": t.timestamp,
                 "reason": t.reason,
                 "order_id": getattr(t, "order_id", None),
-                "mode": getattr(t, "mode", "PAPER")
+                "mode": getattr(t, "mode", "PAPER"),
+                "market_check": t.market_check,
             })
         active_trade_dict = active_trades_list[0] if active_trades_list else None
 
@@ -957,6 +1429,8 @@ class MultiCryptoPaperScalper:
 
         return {
             "is_enabled": self.is_enabled,
+            "live_book": ({"healthy": self.analyzer.live_book.healthy(), "messages": self.analyzer.live_book.messages}
+                          if getattr(self.analyzer, "live_book", None) is not None else None),
             "trading_mode": self.trading_mode,
             "max_concurrent_trades": self.max_concurrent_trades,
             "waiting_for_next_round": self.waiting_for_next_round,
@@ -966,6 +1440,8 @@ class MultiCryptoPaperScalper:
             "stagger_timer_remaining": stagger_rem,
             "stagger_interval_seconds": self.stagger_interval_seconds,
             "balance": round(self.balance, 2),
+            "day_plan": self.day_guard.state(),
+            "trend_hold_to_close": self.trend_hold_to_close,
             "realized_pnl": round(self.realized_pnl, 2),
             "total_commissions_paid": round(self.total_commissions_paid, 3),
             "win_rate": win_rate,
@@ -994,9 +1470,14 @@ class MultiCryptoPaperScalper:
                     "pnl": t.pnl,
                     "status": t.status,
                     "timestamp": t.timestamp,
-                    "reason": t.reason
+                    "reason": t.reason,
+                    "mode": t.mode,
+                    "market_check": t.market_check,
+                    "review": t.review,
+                    "closed_early": t.closed_early,
+                    "result_basis": t.result_basis,
                 }
-                for t in self.trade_history[:20]
+                for t in self.trade_history[:30]
             ]
         }
 

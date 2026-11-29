@@ -61,6 +61,12 @@ class Btc5mTrade:
     status: str = "OPEN"            # "OPEN", "WON", "LOST"
     order_id: Optional[str] = None   # Polymarket CLOB live order ID
     mode: str = "PAPER"              # "PAPER" or "LIVE"
+    market_check: Optional[dict] = None    # BTC trend before the trade (day_plan.market_check)
+    entry_snapshot: Optional[dict] = None  # shares / cost / fee at entry, before any partial sale
+    closed_early: bool = False             # sold (all or part) before the round ended
+    review: Optional[dict] = None          # where the round closed and why it won or lost (after the round)
+    booked_winner: Optional[str] = None    # the result the trade was settled with
+    result_basis: str = ""                 # "official" / "order book" / "own price" (last two are checked later)
 
 
 # Type Aliases for multi-asset clarity

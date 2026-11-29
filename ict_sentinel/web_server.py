@@ -6,6 +6,7 @@ Dual-column institutional dashboard:
 """
 
 import os
+import gzip
 import json
 import queue
 import threading
@@ -1166,6 +1167,7 @@ svg.es{width:100%;height:100%;overflow:visible}
           </div>
         </div>
 
+        <div id="poly5mDayPlan"></div>
         <!-- 5M Scalper Active Trade & Recent Settlements -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <!-- Active 5M Bet Slip -->
@@ -1177,7 +1179,7 @@ svg.es{width:100%;height:100%;overflow:visible}
           <!-- Recent 5M Round Settlements -->
           <div style="background:var(--bg2);border:1px solid var(--bdr);border-radius:8px;padding:12px">
             <div style="font-size:11px;font-weight:700;color:var(--tx3);margin-bottom:8px;text-transform:uppercase">Recent 5M Scalp History (BTC Only)</div>
-            <div id="poly5mHistoryList" style="max-height:120px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+            <div id="poly5mHistoryList" style="max-height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
               <div style="font-size:11.5px;color:var(--tx3)">No completed 5M scalps yet.</div>
             </div>
           </div>
@@ -1392,6 +1394,7 @@ svg.es{width:100%;height:100%;overflow:visible}
           <option value="OPTIMAL_GROWTH">⭐ Optimal Growth (1.0R / 2.0R Balanced)</option>
           <option value="ULTRA_SAFE">🛡️ Ultra-Safe Prop Firm (0.25% Risk · 1.0R/2.0R)</option>
           <option value="AGGRESSIVE_GROWTH">🚀 Aggressive Growth (2.00% Risk · 1.0R/2.0R)</option>
+          <option value="V2_RESEARCH">🔬 V2 Research Candidate (0.25% Risk · 1R/2R · 30/70 · max 2 · paper only)</option>
         </select>
         <button id="cryptoToggleBtn" class="btn btn-go" onclick="cryptoToggle()">▶ Start Engine</button>
         <button class="btn btn-demo" onclick="cryptoScan()">🔍 Scan Universe</button>
@@ -1642,6 +1645,7 @@ svg.es{width:100%;height:100%;overflow:visible}
           <div id="pm15Upcoming" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px"></div>
         </div>
 
+        <div id="pm15DayPlan"></div>
         <!-- Active slip + history -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <div style="background:var(--bg2);border:1px solid var(--bdr);border-radius:8px;padding:12px">
@@ -1650,7 +1654,7 @@ svg.es{width:100%;height:100%;overflow:visible}
           </div>
           <div style="background:var(--bg2);border:1px solid var(--bdr);border-radius:8px;padding:12px">
             <div style="font-size:11px;font-weight:700;color:var(--tx3);margin-bottom:8px;text-transform:uppercase">Recent 15M Trade History (BTC)</div>
-            <div id="pm15History" style="max-height:360px;overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
+            <div id="pm15History" style="max-height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:6px"></div>
           </div>
         </div>
       </div>
@@ -1658,6 +1662,7 @@ svg.es{width:100%;height:100%;overflow:visible}
 </main>
 </div>
 
+<style>.tstory summary::-webkit-details-marker{display:none}.tstory[open]>summary .tstory-arrow{display:inline-block;transform:rotate(90deg)}</style>
 <style>.trend-trades th,.trend-trades td{padding:2px 3px}.trend-trades th:first-child,.trend-trades td:first-child{padding-left:0}</style>
 <div id="view-trend" style="display:none">
 <main style="max-width:1200px;display:block">
@@ -2097,6 +2102,15 @@ async function reset(){if(confirm('Reset account to $500 and clear all history?'
 // ── Polymarket Client Intelligence & Navigation ──────────────────────
 let currentMainTab = 'ict';
 let polyInterval = null;
+// Bandwidth (2026-11-29): refresh every 5 s instead of every 1-2.5 s, and not at all while the tab is hidden
+// (phone screen off, other tab in front); coming back refreshes at once.
+const REFRESH_MS = 5000;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (polyInterval) loadPolymarketState();
+  if (cryptoInterval) loadCryptoState();
+  if (pm15Interval) loadPm15State();
+});
 let allPolyMarkets = [];
 let allPolyEvidence = [];
 let polyRunning = false;
@@ -2172,17 +2186,17 @@ function switchMainTab(tab) {
     tabPoly.classList.add('active');
     viewPoly.style.display = 'block';
     loadPolymarketState();
-    if (!polyInterval) { polyInterval = setInterval(loadPolymarketState, 1000); }
+    if (!polyInterval) { polyInterval = setInterval(loadPolymarketState, REFRESH_MS); }
   } else if (tab === 'crypto') {
     if (tabCrypto) tabCrypto.classList.add('active');
     if (viewCrypto) viewCrypto.style.display = 'block';
     loadCryptoState();
-    if (!cryptoInterval) { cryptoInterval = setInterval(loadCryptoState, 2500); }
+    if (!cryptoInterval) { cryptoInterval = setInterval(loadCryptoState, REFRESH_MS); }
    } else if (tab === 'pm15') {
     if (tabPm15) tabPm15.classList.add('active');
     if (viewPm15) viewPm15.style.display = 'block';
     loadPm15State();
-    pm15Interval = setInterval(() => { loadPm15State(); }, 1000);
+    pm15Interval = setInterval(() => { loadPm15State(); }, REFRESH_MS);
    } else if (tab === 'trend') {
     if (tabTrend) tabTrend.classList.add('active');
     if (viewTrend) viewTrend.style.display = 'block';
@@ -2247,6 +2261,7 @@ function pm15RenderTimeline(tl) {
 }
 
 async function loadPm15State() {
+  if (document.hidden) return;
   let d;
   try { d = await (await fetch('/api/polymarket/15m/state')).json(); } catch (e) { return; }
   pm15State = d;
@@ -2270,13 +2285,23 @@ async function loadPm15State() {
     const ptb = pm15Timeline && pm15Timeline.active_round ? pm15Timeline.active_round.price_to_beat : null;
     const diff = ptb ? d.spot - ptb : null;
     $('pm15Spot').innerHTML = '$' + d.spot.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) +
-      (diff != null ? ' <span style="font-size:11px;color:' + (diff >= 0 ? 'var(--gr)' : 'var(--rd)') + '">(' + (diff >= 0 ? '+' : '-') + '$' + Math.abs(diff).toFixed(2) + ')</span>' : '');
+      (diff != null ? ' <span style="font-size:11px;color:' + (diff >= 0 ? 'var(--gr)' : 'var(--rd)') + '">(' + (diff >= 0 ? '+' : '-') + '$' + Math.abs(diff).toFixed(2) + ')</span>' : '') +
+      '<div style="font-size:9px;font-weight:600;color:' + (d.spot_source === 'chainlink' ? 'var(--tx3)' : '#FBBF24') + '">' +
+      (d.spot_source === 'chainlink' ? 'Chainlink BTC/USD (what Polymarket uses)' : 'Binance BTC/USDT (Chainlink not reachable; can be ~$50-100 off Polymarket)') + '</div>';
   }
   const r = d.rule || {};
-  const exits = r.single_tp != null
+  const holdOnly = r.single_tp == null && r.half_at == null && r.rest_at == null && !r.late_exit_seconds;
+  const exits = holdOnly ? '<b>hold to the result, no early sells</b> (hold-to-close trial)'
+    : r.single_tp != null
     ? 'sell everything at <b>+' + Math.round(r.single_tp * 100) + '%</b>'
     : 'sell <b>half at +' + Math.round((r.half_at || 0) * 100) + '%</b>, the <b>rest at +' + Math.round((r.rest_at || 0) * 100) + '%</b>';
-  const late = r.late_exit_seconds ? '; in the last ' + r.late_exit_seconds + ' s sell what is left if under 30¢' : '';
+  const late = (r.limit_exits ? ' with limit sell orders that wait on the book (no fee)' : '') +
+    (r.late_exit_seconds ? '; in the last ' + r.late_exit_seconds + ' s sell what is left if under 30¢' : '');
+  $('pm15DayPlan').innerHTML = dayPlanBar(d.day_plan);
+  const rule15 = 'Follow the previous 15-minute round\'s winner with $' + d.stake + ', only at ' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢, about ' + r.entry_seconds + ' s into the round. ' +
+    (holdOnly ? 'Hold to the result, no early sells (hold-to-close trial)' : r.single_tp != null ? 'Sell all at +' + Math.round(r.single_tp * 100) + '%' : 'Sell half at +' + Math.round((r.half_at || 0) * 100) + '%, the rest at +' + Math.round((r.rest_at || 0) * 100) + '%') +
+    (r.limit_exits ? ' with limit sell orders (no fee)' : '') + (r.late_exit_seconds ? '; in the last ' + r.late_exit_seconds + ' s sell what is left if under 30¢' : '') + '; otherwise hold to the result.' +
+    (d.day_plan && d.day_plan.enabled ? ' Day plan: stop at +$' + d.day_plan.target + (d.day_plan.loss_limit ? ' or −$' + d.day_plan.loss_limit : '') + ' a day; cool down after 3 losses in a row.' : '');
   $('pm15Rule').innerHTML = '🎯 <b style="color:#A5B4FC">RULE:</b> about <b>' + r.entry_seconds + ' s</b> into each 15-minute round, buy the side that won the <b>previous round</b> with <b>$' +
     d.stake + '</b>, only at <b>' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢</b>. Then ' + exits + late + '; otherwise hold to the result. Fake money, live Polymarket prices, fees included.';
   const t = d.active_trade;
@@ -2301,10 +2326,16 @@ async function loadPm15State() {
       '<div style="font-size:11px;color:var(--tx2)"><b>' + t.shares.toFixed(2) + '</b> shares left @ $' + t.entry.toFixed(3) + ' | Fee: <b style="color:#FBBF24">$' + t.commission.toFixed(3) + '</b></div>' +
       '<div style="display:flex;justify-content:space-between;font-size:10.5px;border-top:1px dashed rgba(255,255,255,.06);padding-top:4px"><span style="color:var(--tx3)">Max Payout at $1.00:</span>' +
       '<span style="color:var(--gr);font-weight:700;font-family:\'JetBrains Mono\',monospace">$' + t.shares.toFixed(2) + ' (' + pm15Money(t.shares - t.cost - t.commission + (t.banked || 0)) + ' Net)</span></div>' +
-      ((t.notes || []).length ? '<div style="font-size:10.5px;color:var(--tx3)">' + t.notes.map(trendEsc).join(' · ') + '</div>' : '') + '</div>';
+      ((t.notes || []).length ? '<div style="font-size:10.5px;color:var(--tx3)">' + t.notes.map(trendEsc).join(' · ') + '</div>' : '') +
+      activeStory('a15-' + t.round_ts, t.why, t.market, rule15) + '</div>';
   }
   const rows = d.history || [];
   $('pm15History').innerHTML = rows.length ? rows.map(h => {
+    if (h.why || h.market) {
+      return tradeStory({key: 'h15-' + h.round_ts, side: h.side, time: storyClock(h.round_ts) + '–' + storyClock(h.round_ts + 900),
+        entry: h.entry, pnl: h.pnl, status: h.status, mode: 'PAPER', why: h.why, rule: rule15, market: h.market,
+        events: h.notes || [], review: h.review});
+    }
     const won = h.status === 'WON';
     const notes = (h.notes || []).join(' ');
     let badge = '';
@@ -2336,6 +2367,70 @@ const TREND_NAMES = {
 function trendPx(p) { if (!p) return '-'; return p >= 1000 ? p.toFixed(0) : p >= 1 ? p.toFixed(2) : p.toPrecision(4); }
 
 function trendEsc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+// ── Day plan + trade stories (5M and 15M local trend bots) ─────────────
+const storyOpen = new Set();
+function storyToggle(el) { if (el.open) storyOpen.add(el.dataset.k); else storyOpen.delete(el.dataset.k); }
+function storyMoney(v) { v = v || 0; return (v >= 0 ? '+' : '-') + '$' + Math.abs(v).toFixed(2); }
+function storyClock(ts) { return new Date(ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }
+function dayPlanBar(dp) {
+  if (!dp || !dp.enabled) return '';
+  const pnl = dp.day_pnl || 0, tgt = dp.target || 20;
+  const pct = Math.max(0, Math.min(100, 100 * pnl / tgt));
+  const col = {trading: 'var(--gr)', cooling: '#FBBF24', waiting: '#38BDF8', target: '#A5B4FC', loss: 'var(--rd)'}[dp.status] || 'var(--tx2)';
+  const streak = dp.win_streak ? dp.win_streak + ' win' + (dp.win_streak > 1 ? 's' : '') + ' in a row'
+    : (dp.loss_streak ? dp.loss_streak + ' loss' + (dp.loss_streak > 1 ? 'es' : '') + ' in a row' : 'no streak');
+  return '<div style="background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
+    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><span>📅 <b style="color:var(--tx1)">Today</b> (day starts 00:00 UTC = ' + storyClock(dp.next_day_ts) + ' your time): <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + ';font-family:\'JetBrains Mono\',monospace">' + storyMoney(pnl) + '</b> of the <b>$' + tgt + '</b> target' + (dp.loss_limit ? ' (loss stop at −$' + dp.loss_limit + ')' : '') + ' · ' +
+    dp.won + 'W ' + dp.lost + 'L · ' + streak + ' (cool-down at ' + dp.streak_limit + ')</span>' +
+    '<span style="color:' + col + ';font-weight:700">● ' + trendEsc(dp.text) + '</span></div>' +
+    '<div style="height:5px;background:rgba(255,255,255,.06);border-radius:3px;margin-top:6px;overflow:hidden"><div style="height:100%;width:' + pct.toFixed(0) + '%;background:' + (pnl >= tgt ? '#A5B4FC' : 'var(--gr)') + '"></div></div>' +
+    '<div style="font-size:10.5px;color:var(--tx3);margin-top:4px">Stops for the day at +$' + tgt + (dp.loss_limit ? ' or at −$' + dp.loss_limit : '') + '. After ' + dp.streak_limit + ' wins or ' + dp.streak_limit + ' losses in a row it watches ' + dp.watch_rounds + ' rounds, then trades again only when the BTC trend agrees. New day at ' + storyClock(dp.next_day_ts) + '.</div></div>';
+}
+function storyCandle(rv) {
+  if (!rv || !rv.result) return '<span class="b" style="background:rgba(255,255,255,.06);color:var(--tx3);font-size:9px;padding:1px 5px" title="Shown a few seconds after the round ends">⏳ round open</span>';
+  const up = rv.result === 'UP';
+  return '<span class="b" style="background:' + (up ? 'rgba(16,185,129,.2);color:var(--gr)' : 'rgba(244,63,94,.2);color:var(--rd)') + ';font-size:9px;padding:1px 5px" title="Where the round closed">' +
+    (up ? '🟢 closed UP' : '🔴 closed DOWN') + (rv.candles_total ? ' · ' + rv.candles_favor + '/' + rv.candles_total + ' our way' : '') + '</span>';
+}
+function storySection(icon, title, body) {
+  return body ? '<div style="margin-top:6px"><div style="font-size:9.5px;font-weight:800;color:var(--tx3);text-transform:uppercase;letter-spacing:.04em">' + icon + ' ' + title + '</div><div style="color:var(--tx1)">' + body + '</div></div>' : '';
+}
+// o = {key, side, time, entry, pnl, status, mode, why, rule, market, events: [], review}
+function tradeStory(o) {
+  const won = o.status === 'WON';
+  const rv = o.review;
+  const verdict = rv && rv.verdict && rv.verdict.length ? rv.verdict.map(trendEsc).join('<br>') : 'Shown once the round has ended and its result is in.';
+  return '<details class="tstory" data-k="' + trendEsc(o.key) + '" ontoggle="storyToggle(this)"' + (storyOpen.has(o.key) ? ' open' : '') + ' style="background:rgba(255,255,255,.02);border-radius:4px;font-size:11px">' +
+    '<summary style="display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 8px;cursor:pointer;list-style:none">' +
+    '<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap"><span class="tstory-arrow" style="color:var(--tx3);font-size:9px">▶</span>' +
+    '<span class="b ' + (o.side === 'UP' ? 'b-l' : 'b-s') + '" style="padding:1px 5px;font-size:9.5px">' + o.side + '</span>' +
+    '<b style="color:var(--tx1)">BTC</b>' + (o.mode === 'LIVE' ? '<span class="b" style="background:rgba(244,63,94,.2);color:var(--rd);font-size:9px;padding:1px 4px">LIVE</span>' : '') +
+    '<span style="font-family:\'JetBrains Mono\',monospace;color:var(--tx3)">' + o.time + '</span>' +
+    '<span style="font-size:9.5px;color:var(--tx3)">in @ ' + Math.round(o.entry * 100) + '¢</span>' + storyCandle(rv) +
+    (o.check === 'pending' ? '<span title="Booked from the order book; checked against Polymarket\'s official result when it is published (1.5-7 min after the close)" style="font-size:9px;color:var(--tx3)">⏳ awaiting official result</span>' :
+     o.check === 'corrected' ? '<span title="Corrected to Polymarket\'s official result" style="font-size:9px;color:#FBBF24">✎ corrected</span>' : '') + '</div>' +
+    '<span style="color:' + (won ? 'var(--gr)' : 'var(--rd)') + ';font-weight:700;font-family:\'JetBrains Mono\',monospace;white-space:nowrap">' + storyMoney(o.pnl) + ' (' + o.status + ')</span></summary>' +
+    '<div style="padding:2px 10px 9px 22px;line-height:1.55;font-size:11px">' +
+    storySection('🧭', 'Why we took it', trendEsc(o.why || '')) +
+    storySection('📊', 'Market check before the trade', o.market ? trendEsc(o.market.text) : 'Not recorded (trade from before the day plan).') +
+    storySection('📐', 'Strategy', trendEsc(o.rule || '')) +
+    storySection('🧾', 'What happened', (o.events || []).map(trendEsc).join('<br>')) +
+    storySection('🕯️', 'Where the round closed', rv ? trendEsc(rv.text) : 'Waiting for the round to end.') +
+    storySection(won ? '✅' : '❌', 'Why it ' + (won ? 'won' : 'lost'), verdict) + '</div></details>';
+}
+function activeStory(key, why, market, rule) {
+  return '<details class="tstory" data-k="' + trendEsc(key) + '" ontoggle="storyToggle(this)"' + (storyOpen.has(key) ? ' open' : '') + ' style="border-top:1px dashed rgba(255,255,255,.06);padding-top:4px;font-size:10.5px">' +
+    '<summary style="cursor:pointer;list-style:none;color:#A5B4FC;font-weight:700"><span class="tstory-arrow" style="font-size:9px">▶</span> Why we took this trade</summary>' +
+    '<div style="padding:2px 4px 2px 14px;line-height:1.55">' + storySection('🧭', 'Why', trendEsc(why || '')) +
+    storySection('📊', 'Market check', market ? trendEsc(market.text) : 'Not recorded.') + storySection('📐', 'Strategy', trendEsc(rule || '')) + '</div></details>';
+}
+let TREND5_RULE = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Limit sell orders wait for half at +30% and the rest at +45% (no fee); in the last 60 s sell what is left if under 30¢; otherwise hold to the result. Day plan: stop at +$25 or −$30 a day; cool down after 3 losses in a row.';
+const TREND5_HOLD = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Hold to the result, no early sells (hold-to-close trial). Day plan: stop at +$25 or −$30 a day; cool down after 3 losses in a row.';
+function trend5Parts(reason) {
+  const parts = String(reason || '').split(' | ');
+  return {why: parts[0].replace(/^\[TREND1[^\]]*\]\s*/, ''), events: parts.slice(1)};
+}
 
 async function loadTrendState() {
   let d;
@@ -2442,6 +2537,7 @@ let allCryptoScreener = [];
 let cryptoRunning = false;
 
 async function loadCryptoState() {
+  if (document.hidden) return;
   try {
     const res = await fetch('/api/crypto/state');
     const d = await res.json();
@@ -2497,8 +2593,10 @@ function renderCrypto(d) {
     let riskCalc = (accBal * (pInfo.risk_per_trade_pct / 100));
     if (pInfo.max_dollar_risk && riskCalc > pInfo.max_dollar_risk) riskCalc = pInfo.max_dollar_risk;
     const riskDollar = riskCalc.toFixed(2);
-    const tp1Profit = (riskCalc * pInfo.target_1_r * 0.5).toFixed(2);
-    const tp2Profit = (riskCalc * pInfo.target_2_r * 0.5).toFixed(2);
+    const t1Frac = (pInfo.t1_fraction > 0 && pInfo.t1_fraction < 1) ? pInfo.t1_fraction : 0.5;   // share closed at Target 1
+    const t1Pct = Math.round(t1Frac * 100);
+    const tp1Profit = (riskCalc * pInfo.target_1_r * t1Frac).toFixed(2);
+    const tp2Profit = (riskCalc * pInfo.target_2_r * (1 - t1Frac)).toFixed(2);
     const totalMaxProfit = (riskCalc * pInfo.target_1_r * 0.5 + riskCalc * pInfo.target_2_r * 0.5).toFixed(2);
 
     profBanner.innerHTML = `
@@ -2515,7 +2613,7 @@ function renderCrypto(d) {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;background:#06080F;padding:10px 12px;border-radius:6px;font-family:'JetBrains Mono',monospace;font-size:11px">
         <div><span style="color:var(--tx3)">Risk Per Trade:</span> <b style="color:#F8FAFC">${pInfo.risk_per_trade_pct.toFixed(2)}% ($${riskDollar})</b></div>
         <div><span style="color:var(--tx3)">Meme Risk Collar:</span> <b style="color:#FBBF24">${pInfo.meme_risk_pct.toFixed(2)}%</b></div>
-        <div><span style="color:var(--cy)">Target 1 (50%):</span> <b style="color:#38BDF8">${pInfo.target_1_r}R (~+$${tp1Profit})</b></div>
+        <div><span style="color:var(--cy)">Target 1 (${t1Pct}%):</span> <b style="color:#38BDF8">${pInfo.target_1_r}R (~+$${tp1Profit})</b></div>
         <div><span style="color:var(--gr)">Target 2 (Runner):</span> <b style="color:#34D399">${pInfo.target_2_r}R (~+$${tp2Profit})</b></div>
         <div><span style="color:#A78BFA">Max Trade Yield:</span> <b style="color:#C4B5FD">+$${totalMaxProfit}</b></div>
       </div>
@@ -2528,7 +2626,7 @@ function renderCrypto(d) {
     const dtH = $('cDtHeader');
     if (dtH) dtH.innerText = `${pInfo.target_1_r}R ➔ ${pInfo.target_2_r}R`;
     const dtS1 = $('cDtSub1');
-    if (dtS1) dtS1.innerText = `TP1: ${pInfo.target_1_r}R (50% Exit)`;
+    if (dtS1) dtS1.innerText = `TP1: ${pInfo.target_1_r}R (${t1Pct}% Exit)`;
     const dtS2 = $('cDtSub2');
     if (dtS2) dtS2.innerText = (pInfo.id === 'FAST_SCALPER' ? 'Rapid Scalp TP2' : 'Defensive SL at BE');
     const maxLockEl = $('cMaxLock');
@@ -2607,7 +2705,7 @@ function renderCrypto(d) {
         : '';
 
       const t1Badge = p.t1_hit 
-        ? '<span class="b" style="font-size:10px;background:rgba(16,185,129,0.2);color:#10B981;border:1px solid #10B981;font-weight:700">✓ TP1 HIT (50% SECURED)</span>' 
+        ? '<span class="b" style="font-size:10px;background:rgba(16,185,129,0.2);color:#10B981;border:1px solid #10B981;font-weight:700">✓ TP1 HIT (PARTIAL SECURED)</span>' 
         : `<span class="b b-d" style="font-size:9.5px">⏳ TP1 Pending (${p.target_1.toFixed(p.entry_price<1?6:2)})</span>`;
       const defBadge = p.defensive_active 
         ? '<span class="b" style="font-size:10px;background:rgba(56,189,248,0.2);color:#38BDF8;border:1px solid #38BDF8;font-weight:600">🛡️ FEE-COVERED BE ARMED</span>' 
@@ -2896,6 +2994,7 @@ async function cryptoChangeProfile(profile) {
 }
 
 async function loadPolymarketState() {
+  if (document.hidden) return;
   try {
     const res = await fetch('/api/polymarket/state');
     const d = await res.json();
@@ -3692,6 +3791,8 @@ function renderPolymarket(d) {
       }).join('');
     }
 
+    if ($('poly5mDayPlan')) $('poly5mDayPlan').innerHTML = dayPlanBar(s.day_plan);
+    const rule5 = s.trend_hold_to_close ? TREND5_HOLD : TREND5_RULE;
     // Active trade slip (Supports up to 2 parallel coin trades with staggered condition timer)
     const slip = $('poly5mActiveSlip');
     if (slip) {
@@ -3781,6 +3882,7 @@ function renderPolymarket(d) {
                 <span style="color:var(--tx3)">Max Payout at $1.00:</span>
                 <span style="color:var(--gr);font-weight:700;font-family:'JetBrains Mono',monospace">$${(t.shares * 1.0).toFixed(2)} (+$${(t.shares * 1.0 - t.cost - (t.commission || 0)).toFixed(2)} Net)</span>
               </div>
+              ${String(t.reason || '').startsWith('[TREND1') ? activeStory('a5-' + t.round_id, trend5Parts(t.reason).why, t.market_check, rule5) : ''}
             </div>
           `;
         }).join('') + '</div>';
@@ -3794,6 +3896,15 @@ function renderPolymarket(d) {
     if (histList) {
       if (s.history && s.history.length) {
         histList.innerHTML = s.history.map(h => {
+          if (String(h.reason || '').startsWith('[TREND1')) {
+            const p = trend5Parts(h.reason);
+            const rts = parseInt(String(h.round_id).split('-').pop(), 10);
+            return tradeStory({key: 'h5-' + h.round_id, side: h.outcome, time: isNaN(rts) ? '' : storyClock(rts) + '–' + storyClock(rts + 300),
+              entry: h.entry_price, pnl: h.pnl, status: h.status, mode: h.mode, why: p.why, rule: rule5,
+              market: h.market_check, events: p.events, review: h.review,
+              check: (h.result_basis === 'order book' || h.result_basis === 'own price') ? 'pending' :
+                     String(h.reason || '').includes('CORRECTED') ? 'corrected' : ''});
+          }
           const isWon = h.status === 'WON';
           const dec = h.symbol === 'XRP' ? 4 : 2;
           const entryTwap = h.twap_price_at_entry ? `$${h.twap_price_at_entry.toFixed(dec)}` : '';
@@ -4325,7 +4436,7 @@ function closePolyLiveConfirmModal(confirmed) {
 }
 
 async function poly5mCashout(sym) {
-  if (confirm(`Cash out and lock in live profit on ${sym} now?`)) {
+  if (confirm(`Sell the ${sym} trade now at the current price? In LIVE mode this is a real sale, at a profit or a loss.`)) {
     const res = await fetch('/api/polymarket/5m/cashout', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -4393,10 +4504,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/polymarket/state":
             self._json(POLY_BOT.get_full_state())
         elif self.path == "/api/polymarket/15m/state":
-            st = POLY_BOT.btc_15m.get_state()
-            lb = getattr(POLY_BOT.btc_analyzer, "live_book", None)
-            st["live_book"] = {"healthy": lb.healthy(), "messages": lb.messages} if lb is not None else None
-            self._json(st)
+            self._json(POLY_BOT.btc_15m.get_state())
         elif self.path == "/api/polymarket/live/status":
             self._json(POLY_BOT.get_live_account_status())
         elif self.path.startswith("/api/polymarket/crypto/timeline"):
@@ -4567,18 +4675,28 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(n)
         return json.loads(raw.decode()) if raw else {}
 
-    def _json(self, data):
+    def _send_body(self, body: bytes, content_type: str, extra_headers=()):
+        """Write a response, gzip-compressed when the browser accepts it (2026-11-29: the online server's
+        bandwidth ran out; the 5M state is ~90 KB of JSON and compresses about 4x)."""
+        zipped = len(body) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+        if zipped:
+            body = gzip.compress(body, compresslevel=5)
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Content-Type", content_type)
+        for k, v in extra_headers:
+            self.send_header(k, v)
+        if zipped:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+        self.wfile.write(body)
+
+    def _json(self, data):
+        self._send_body(json.dumps(data).encode(), "application/json", (("Access-Control-Allow-Origin", "*"),))
 
     def _html(self, content):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-        self.wfile.write(content.encode())
+        self._send_body(content.encode(), "text/html; charset=utf-8")
 
 
 class SilentThreadingHTTPServer(ThreadingHTTPServer):
@@ -4718,7 +4836,7 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     arm_engines_on_boot(poly_bot=POLY_BOT, crypto_bot=CRYPTO_BOT)
     start_trend_scheduler()
     start_live_order_book()
-    POLY_BOT.btc_15m.start()                                 # 15-minute paper bot (this server's rule, $20 a trade)
+    POLY_BOT.btc_15m.start()                                 # 15-minute paper bot (same rule, $20 a trade)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

@@ -10,6 +10,7 @@ Adversarial Multi-Agent Superforecasting Orchestrator:
 7. Paper Trader: Correlated risk shields & depth-aware execution
 """
 
+import os
 import time
 import json
 import threading
@@ -67,14 +68,21 @@ class PolymarketController:
             auto_start=True,
             activity_callback=self.storage.add_activity
         )
-        # 15-minute BTC rounds: a separate PAPER bot with the SAME rule as this server's 5-minute bot
-        # (previous winner, up to 65c, decide at 30 s, cash out all at +40%, else hold), $20 a trade.
-        # Started by the web server (start of run_web_dashboard), never by imports.
+        # 15-minute BTC rounds: a separate PAPER bot with the same rule as the local 5-minute bot, $20 a trade.
+        # Started by the web server (start_15m_bot), never by imports.
         from .crypto_5m.trend_15m import Trend15mBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
-                                   stake=20.0, bankroll=400.0, min_price=0.0, max_price=0.65, entry_seconds=30,
-                                   half_at=None, rest_at=None, single_tp=0.40, late_exit_seconds=None,
+                                   stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
+                                   # hold-to-close trial (user's request 2026-11-28): no early sells; was half at
+                                   # +30%, rest at +45% (limit sells), last 60 s under 30c sells
+                                   half_at=None, rest_at=None, single_tp=None, late_exit_seconds=None,
+                                   late_exit_price=0.30, limit_exits=False, day_target=25.0, day_loss_limit=30.0,
+                                   market_minutes=60,
                                    enabled=True, auto_start=False)
+        # Day plans survive a dashboard restart (2026-11-28): today's P&L, stops and cool-downs are kept in files.
+        _state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
+        self.btc_scalper.day_guard.attach(os.path.join(_state, "day_plan_5m.json"))
+        self.btc_15m.day_guard.attach(os.path.join(_state, "day_plan_15m.json"))
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:

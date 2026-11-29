@@ -19,7 +19,9 @@ DB_PATH = os.environ.get("SENTINEL_DB_PATH", os.path.join(BASE_DIR, "sentinel.db
 INITIAL_CAPITAL = 500.0
 MAX_DAILY_DRAWDOWN_PCT = 10.0  # Max $50 risk per day
 MAX_SINGLE_TRADE_RISK_PCT = 5.0 # Max $25 risk per trade
-MAX_BAR_AGE_MINUTES = 15        # Refuse to evaluate a tape whose latest 5m bar is older than this
+MAX_BAR_AGE_MINUTES = 30        # yfinance free-tier has a 15-min data delay; bar timestamp is bar OPEN time.
+                                # Minimum safe value = 15 (delay) + 5 (bar duration) + 10 (buffer) = 30 min.
+                                # Setting to 15 caused every scan to falsely flag STALE and block all entries.
 # Live auto-trading switch. OFF by default unless ICT_AUTO_TRADING_ENABLED=true or toggled via dashboard.
 AUTO_TRADING_ENABLED = os.environ.get("ICT_AUTO_TRADING_ENABLED", "false").strip().lower() == "true"
 

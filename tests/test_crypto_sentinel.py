@@ -63,16 +63,16 @@ class TestCryptoSentinel(unittest.TestCase):
         # MSS Displacement with FVG:
         m5_candles.append(CryptoCandle(1000 + 17*300, 89300, 90100, 89250, 90000, 3000))
         m5_candles.append(CryptoCandle(1000 + 18*300, 90000, 90800, 89950, 90700, 3500))
-        # Pullback candle into FVG
-        m5_candles.append(CryptoCandle(1000 + 19*300, 90700, 90750, 90200, 90300, 1200))
+        # Pullback candle into the FVG left by the displacement (89900-89950), closing above its 50% level
+        m5_candles.append(CryptoCandle(1000 + 19*300, 90700, 90750, 89940, 90300, 1200))
 
         opp = self.engine_a.evaluate("BTCUSDT", m5_candles, h1_candles)
-        if opp:
-            self.assertEqual(opp.direction, "LONG")
-            self.assertEqual(opp.engine, "A_ICT_LIQUIDITY")
-            self.assertGreater(opp.target_1, opp.current_price)
-            self.assertGreater(opp.target_2, opp.target_1)
-            self.assertLess(opp.stop_loss, opp.current_price)
+        self.assertIsNotNone(opp, self.engine_a.last_reject)   # V1 returned None here and the old test let that pass
+        self.assertEqual(opp.direction, "LONG")
+        self.assertEqual(opp.engine, "A_ICT_LIQUIDITY")
+        self.assertGreater(opp.target_1, opp.current_price)
+        self.assertGreater(opp.target_2, opp.target_1)
+        self.assertLess(opp.stop_loss, opp.current_price)
 
     def test_engine_b_momentum_imp(self):
         # 50 H1 candles with rising close to make EMA20 > EMA50

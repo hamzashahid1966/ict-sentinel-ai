@@ -189,7 +189,45 @@ STRATEGY_PROFILES = {
         "description": "Balanced retail growth. 1.00% risk with 1.0R / 2.0R targets."
     }
 }
+# V2 research candidate (docs/Crypto_Sentinel_V2 spec, section 04). NOT a production default: it exists so the
+# paper bot and the research backtest can run the candidate behind its own profile without touching the
+# baseline profiles above. Every number here is a hypothesis under test, not a tuned setting.
+STRATEGY_PROFILES["V2_RESEARCH"] = {
+    "id": "V2_RESEARCH",
+    "name": "V2 Research Candidate",
+    "badge": "RESEARCH (1.0R / 2.0R · 30/70)",
+    "risk_per_trade_pct": 0.25,
+    "max_dollar_risk": 4.00,
+    "meme_risk_pct": 0.10,
+    "max_daily_drawdown_pct": 1.5,
+    "max_positions": 2,
+    "target_1_r": 1.0,
+    "target_2_r": 2.0,
+    "t1_fraction": 0.30,          # close 30% at Target 1, 70% runs to Target 2 (baseline profiles: 50/50)
+    "speed": "Research (1–3h)",
+    "tp1_desc": "1.0R (30% Partial Exit)",
+    "tp2_desc": "2.0R (Remaining 70%)",
+    "description": "V2 research candidate: 0.25% risk capped at $4, 1R/2R targets with a 30/70 split, max 2 positions, 1.5% daily lock. Paper only; under validation."
+}
 DEFAULT_STRATEGY_PROFILE = "FAST_SCALPER"
+
+
+def profile_t1_fraction(profile: dict) -> float:
+    """Share of the position closed at Target 1 (0.5 unless the profile says otherwise)."""
+    try:
+        f = float(profile.get("t1_fraction", 0.5))
+    except (TypeError, ValueError, AttributeError):
+        return 0.5
+    return f if 0.0 < f < 1.0 else 0.5
+
+
+def profile_max_positions(profile: dict) -> int:
+    """Concurrent-position cap for a profile (MAX_CONCURRENT_POSITIONS unless the profile lowers it)."""
+    try:
+        n = int(profile.get("max_positions", MAX_CONCURRENT_POSITIONS))
+    except (TypeError, ValueError, AttributeError):
+        return MAX_CONCURRENT_POSITIONS
+    return max(1, min(n, MAX_CONCURRENT_POSITIONS))
 
 # Universe Configuration - Curated Top 12 Prime Institutional Universe
 TESTNET_PRIME_SYMBOLS = [

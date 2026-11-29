@@ -8,7 +8,8 @@ import time
 from typing import Dict, Any, List, Optional
 from crypto_sentinel.config import (
     TOP_50_UNIVERSE, TOP_PRIME_SYMBOLS, MAX_CONCURRENT_POSITIONS, STRATEGY_PROFILES,
-    STAGNATION_TIMEOUT_SECONDS, TRUE_FEE_BUFFER_PCT, OPPORTUNITY_SWAP_MIN_SCORE, AUTO_SWAP_ENABLED
+    STAGNATION_TIMEOUT_SECONDS, TRUE_FEE_BUFFER_PCT, OPPORTUNITY_SWAP_MIN_SCORE, AUTO_SWAP_ENABLED,
+    profile_max_positions
 )
 from crypto_sentinel.models import CryptoAccount, CryptoPosition, ScreenerCandidate, AnalysisOpportunity
 from crypto_sentinel.storage import CryptoStorageEngine
@@ -243,9 +244,10 @@ class CryptoBotController:
         current_open = self.storage.get_open_positions()
         trades_opened = 0
         btc_trend = self.data_feed.get_btc_trend()
+        max_positions = profile_max_positions(STRATEGY_PROFILES.get(account.strategy_profile, {}))
 
         for opp in candidate_opps:
-            if len(current_open) >= MAX_CONCURRENT_POSITIONS:
+            if len(current_open) >= max_positions:
                 # Option A: Check for Stagnant Opportunity Swap if A+ Setup exists
                 if AUTO_SWAP_ENABLED and opp.confidence_score >= (OPPORTUNITY_SWAP_MIN_SCORE / 100.0):
                     eligible_swap_pos = None
@@ -372,9 +374,9 @@ class CryptoBotController:
                 self.storage.log_activity("RISK_GATE", opp.symbol, risk_reason, "WARNING")
 
         if trades_opened > 0:
-            self.current_status = f"ACTIVE TRADING: {len(current_open)}/{MAX_CONCURRENT_POSITIONS} POSITIONS OPEN"
+            self.current_status = f"ACTIVE TRADING: {len(current_open)}/{max_positions} POSITIONS OPEN"
         elif current_open:
-            self.current_status = f"MANAGING {len(current_open)}/{MAX_CONCURRENT_POSITIONS} POSITIONS · REGIME: {self.active_regime}"
+            self.current_status = f"MANAGING {len(current_open)}/{max_positions} POSITIONS · REGIME: {self.active_regime}"
         else:
             self.current_status = f"MONITORING MARKETS · REGIME: {self.active_regime}"
 
@@ -583,10 +585,11 @@ class CryptoBotController:
 
         # Ensure current status accurately reflects real-time open positions
         if self.running:
+            cap = profile_max_positions(STRATEGY_PROFILES.get(account.strategy_profile, {}))
             if len(open_positions) == 0:
-                self.current_status = f"SCANNING UNIVERSE · 0/{MAX_CONCURRENT_POSITIONS} POSITIONS OPEN · REGIME: {self.active_regime}"
+                self.current_status = f"SCANNING UNIVERSE · 0/{cap} POSITIONS OPEN · REGIME: {self.active_regime}"
             else:
-                self.current_status = f"MANAGING {len(open_positions)}/{MAX_CONCURRENT_POSITIONS} POSITIONS · REGIME: {self.active_regime}"
+                self.current_status = f"MANAGING {len(open_positions)}/{cap} POSITIONS · REGIME: {self.active_regime}"
 
         return {
             "running": self.running,

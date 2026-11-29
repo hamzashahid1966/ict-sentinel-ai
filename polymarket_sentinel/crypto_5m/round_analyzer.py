@@ -144,7 +144,9 @@ class MultiCryptoRoundAnalyzer:
                         accepting_orders = m.get("acceptingOrders", True)
                         is_closed = m.get("closed", False) or ev.get("closed", False)
                         resolution_status = m.get("umaResolutionStatus", "")
-                        price_to_beat = ev.get("eventMetadata", {}).get("priceToBeat")
+                        meta = ev.get("eventMetadata") or {}
+                        price_to_beat = meta.get("priceToBeat")
+                        final_price = meta.get("finalPrice")      # published with the official result
                         end_date_iso = m.get("endDate") or ev.get("endDate")
 
                         winning_outcome = None
@@ -191,6 +193,7 @@ class MultiCryptoRoundAnalyzer:
                             "resolution_status": resolution_status,
                             "winning_outcome": winning_outcome,
                             "price_to_beat": float(price_to_beat) if price_to_beat is not None else None,
+                            "final_price": float(final_price) if final_price is not None else None,
                             "end_date_iso": end_date_iso,
                             "clob_token_ids": clob_token_ids
                         }

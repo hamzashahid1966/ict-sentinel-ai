@@ -21,7 +21,7 @@ from crypto_sentinel.config import (
     TARGET_1_R, TARGET_2_R, DEFAULT_STRATEGY_PROFILE, SSL_CONTEXT,
     DIRECT_OPENER, direct_urlopen,
     STAGNATION_TIMEOUT_SECONDS, TRUE_FEE_BUFFER_PCT, OPPORTUNITY_SWAP_MIN_SCORE,
-    BINANCE_PUBLIC_REST, REAL_PAPER_MODE
+    BINANCE_PUBLIC_REST, REAL_PAPER_MODE, profile_t1_fraction
 )
 from crypto_sentinel.models import CryptoPosition, AnalysisOpportunity, CryptoAccount
 from crypto_sentinel.storage import CryptoStorageEngine
@@ -174,12 +174,18 @@ class CryptoOrderManager:
             self.storage.log_activity("TESTNET_WARN", pos.symbol, f"Exchange stop NOT placed at {params['triggerPrice']}: {self._http_error_text(e)} (software stop still active)", "DANGER")
             return False
 
+    def _t1_fraction(self) -> float:
+        """Share of the position the active profile closes at Target 1 (0.5 for the baseline profiles)."""
+        acc = self.storage.get_account()
+        prof = STRATEGY_PROFILES.get(acc.strategy_profile, STRATEGY_PROFILES.get(DEFAULT_STRATEGY_PROFILE, {}))
+        return profile_t1_fraction(prof)
+
     def _remaining_qty(self, pos: CryptoPosition, testnet: bool) -> float:
-        # On testnet the local size mirrors the exchange (halved after Target 1);
-        # in paper mode the size stays at the original and half is assumed banked.
+        # On testnet the local size mirrors the exchange (reduced after Target 1);
+        # in paper mode the size stays at the original and the Target 1 part is assumed banked.
         if testnet:
             return pos.quantity
-        return (pos.quantity / 2.0) if pos.t1_hit else pos.quantity
+        return (pos.quantity * (1.0 - self._t1_fraction())) if pos.t1_hit else pos.quantity
 
     def open_position(self, opp: AnalysisOpportunity, qty: float, mode: str, fill_price: Optional[float] = None) -> CryptoPosition:
         """
@@ -278,7 +284,7 @@ class CryptoOrderManager:
         if not pos.t1_hit:
             hit_t1 = (current_price >= pos.target_1) if is_long else (current_price <= pos.target_1)
             if hit_t1:
-                half_qty = pos.quantity / 2.0
+                half_qty = pos.quantity * self._t1_fraction()   # 50% on the baseline profiles, 30% on V2_RESEARCH
                 if testnet and not self._dispatch_binance_testnet_close(pos.symbol, pos.direction, half_qty, "TP1_PARTIAL"):
                     self.storage.log_activity("CLOSE_RETRY", pos.symbol, "Target 1 partial close not confirmed by Binance. Nothing booked; retrying next tick.", "WARNING")
                     self.storage.save_position(pos)
@@ -312,7 +318,7 @@ class CryptoOrderManager:
                 self.storage.log_activity(
                     action="DOUBLE_TAP_T1",
                     coin=pos.symbol,
-                    detail=f"🎯 Target 1 HIT at {current_price}! 50% secured (+${half_pnl:.2f} net). Stop moved to Breakeven ({pos.current_stop}).",
+                    detail=f"🎯 Target 1 HIT at {current_price}! {int(round(self._t1_fraction() * 100))}% secured (+${half_pnl:.2f} net). Stop moved to Breakeven ({pos.current_stop}).",
                     level="SUCCESS"
                 )
 

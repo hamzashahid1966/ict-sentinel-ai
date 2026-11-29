@@ -10,7 +10,7 @@ from crypto_sentinel.config import (
     DEFAULT_RISK_PER_TRADE_PCT, MEME_RISK_PER_TRADE_PCT,
     MAX_DAILY_DRAWDOWN_PCT, MAX_CONCURRENT_POSITIONS, STRATEGY_PROFILES,
     BTC_REGIME_FILTER_ENABLED, FAST_SCALPER_MAX_DOLLAR_RISK,
-    TRADE_ENTRY_PACING_SECONDS, MIN_CONVICTION_SCORE, MIN_TARGET_MOVE_PCT
+    TRADE_ENTRY_PACING_SECONDS, MIN_CONVICTION_SCORE, MIN_TARGET_MOVE_PCT, profile_max_positions
 )
 from crypto_sentinel.models import CryptoAccount, CryptoPosition, AnalysisOpportunity
 
@@ -45,9 +45,10 @@ class CryptoRiskEngine:
         if account.is_locked or account.daily_drawdown_pct >= max_dd:
             return False, 0.0, f"REJECTED: Daily drawdown limit reached ({account.daily_drawdown_pct:.2f}% >= {max_dd}%). Trading locked."
 
-        # 2. Concurrent Positions Check
-        if len(open_positions) >= MAX_CONCURRENT_POSITIONS:
-            return False, 0.0, f"REJECTED: Max concurrent positions ({MAX_CONCURRENT_POSITIONS}) already reached."
+        # 2. Concurrent Positions Check (a profile may lower the global cap, never raise it)
+        max_positions = profile_max_positions(profile)
+        if len(open_positions) >= max_positions:
+            return False, 0.0, f"REJECTED: Max concurrent positions ({max_positions}) already reached."
 
         # 3. Duplicate Symbol Check
         for p in open_positions:

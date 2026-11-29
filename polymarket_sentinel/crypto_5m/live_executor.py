@@ -8,6 +8,7 @@ Provides:
 4. Gasless limit/market order placement on Polymarket CLOB.
 """
 
+import math
 import os
 import time
 import logging
@@ -326,6 +327,123 @@ class PolymarketLiveExecutor:
                 "live_enabled": self.is_live_enabled,
                 "reason": str(e)
             }
+
+    @staticmethod
+    def _fill_amounts(resp: Any):
+        """(making, taking) amounts from a CLOB order response, or (None, None). For a BUY, making = USDC
+        paid and taking = shares received; for a SELL, making = shares sold and taking = USDC received."""
+        try:
+            making = float(resp.get("makingAmount")) if resp.get("makingAmount") not in (None, "") else None
+            taking = float(resp.get("takingAmount")) if resp.get("takingAmount") not in (None, "") else None
+            return making, taking
+        except (TypeError, ValueError, AttributeError):
+            return None, None
+
+    def _market_order(self, token_id: str, side: str, amount: float, limit_price: float) -> Dict[str, Any]:
+        """Fill-or-kill market order, like Polymarket's buy-by-dollars button. BUY: amount = USDC to spend,
+        never paying above limit_price. SELL: amount = shares, never selling below limit_price. ok only when
+        the exchange reports the order matched."""
+        if not self.is_live_enabled:
+            return {"ok": False, "reason": "Live execution blocked: POLYMARKET_LIVE_ENABLED is false."}
+        if not self.client:
+            return {"ok": False, "reason": "Polymarket client not initialized."}
+        try:
+            from py_clob_client_v2 import MarketOrderArgsV2, OrderType
+            args = MarketOrderArgsV2(token_id=str(token_id), amount=round(float(amount), 2), side=side.upper(),
+                                     price=round(float(limit_price), 2), order_type=OrderType.FOK)
+            resp = self.client.create_and_post_market_order(args, order_type=OrderType.FOK)
+        except Exception as e:
+            return {"ok": False, "reason": f"CLOB market order failed: {e}"}
+        if not isinstance(resp, dict) or resp.get("errorMsg") or resp.get("success") is False:
+            return {"ok": False, "reason": f"CLOB rejection: {(resp or {}).get('errorMsg') if isinstance(resp, dict) else resp}",
+                    "resp": resp}
+        status = str(resp.get("status", "")).lower()
+        if status and status not in ("matched", "mined", "confirmed"):
+            return {"ok": False, "reason": f"order not filled (status {status})", "resp": resp}
+        making, taking = self._fill_amounts(resp)
+        return {"ok": True, "order_id": resp.get("orderID") or resp.get("id"), "status": status or "matched",
+                "making": making, "taking": taking, "resp": resp}
+
+    def execute_live_market_buy(self, token_id: str, usdc_amount: float, max_price: float) -> Dict[str, Any]:
+        """Spend usdc_amount dollars on token_id right now, never above max_price. Checks the book first."""
+        try:
+            ob = self.client.get_order_book(str(token_id)) if self.client else {}
+            asks = [float(a["price"]) for a in (ob or {}).get("asks", []) if float(a.get("price", 0)) > 0]
+        except Exception as e:
+            return {"ok": False, "reason": f"Could not read the order book ({e}). Aborted."}
+        if not asks:
+            return {"ok": False, "reason": "No sellers in the order book. Aborted."}
+        best = min(asks)
+        if best > max_price:
+            return {"ok": False, "reason": f"Best ask {best * 100:.0f}c is above the {max_price * 100:.0f}c cap. Aborted."}
+        res = self._market_order(token_id, "BUY", usdc_amount, max_price)
+        if not res.get("ok"):
+            return res
+        paid = res["making"] if res.get("making") else float(usdc_amount)
+        shares = res["taking"] if res.get("taking") else round(float(usdc_amount) / best, 4)
+        res.update(price=round(paid / shares, 4) if shares else best, shares=shares, outlay=paid)
+        return res
+
+    def execute_live_market_sell(self, token_id: str, shares: float, min_price: float) -> Dict[str, Any]:
+        """Sell `shares` right now, never below min_price. ok only if the exchange confirms the fill."""
+        res = self._market_order(token_id, "SELL", shares, max(0.01, min_price))
+        if not res.get("ok"):
+            return res
+        sold = res["making"] if res.get("making") else float(shares)
+        got = res["taking"] if res.get("taking") else None
+        res.update(shares=sold, proceeds=got, price=round(got / sold, 4) if (got and sold) else None)
+        return res
+
+    MIN_ORDER_SHARES = 5.0          # Polymarket's smallest resting (limit) order
+
+    def execute_live_limit_sell(self, token_id: str, shares: float, price: float) -> Dict[str, Any]:
+        """Rest a good-till-cancelled SELL order for `shares` at `price` on Polymarket's book. It fills by
+        itself when a buyer pays that price, whether or not this program is running. ok = order accepted."""
+        if not self.is_live_enabled:
+            return {"ok": False, "reason": "Live execution blocked: POLYMARKET_LIVE_ENABLED is false."}
+        if not self.client:
+            return {"ok": False, "reason": "Polymarket client not initialized."}
+        size = math.floor(float(shares) * 100) / 100
+        price = round(float(price), 2)
+        if size < self.MIN_ORDER_SHARES:
+            return {"ok": False, "reason": f"{size:g} shares is under Polymarket's {self.MIN_ORDER_SHARES:g}-share minimum."}
+        if not 0.01 <= price <= 0.99:
+            return {"ok": False, "reason": f"price {price} is outside 1-99c."}
+        try:
+            from py_clob_client_v2 import OrderArgsV2, OrderType
+            resp = self.client.create_and_post_order(
+                OrderArgsV2(token_id=str(token_id), price=price, size=size, side="SELL"), order_type=OrderType.GTC)
+        except Exception as e:
+            return {"ok": False, "reason": f"CLOB limit sell failed: {e}"}
+        if not isinstance(resp, dict) or resp.get("errorMsg") or resp.get("success") is False:
+            return {"ok": False, "reason": f"CLOB rejection: {(resp or {}).get('errorMsg') if isinstance(resp, dict) else resp}",
+                    "resp": resp}
+        oid = resp.get("orderID") or resp.get("id")
+        if not oid:
+            return {"ok": False, "reason": "no order id returned", "resp": resp}
+        return {"ok": True, "order_id": oid, "status": str(resp.get("status", "live")).lower(), "shares": size,
+                "price": price, "resp": resp}
+
+    def get_order_fill(self, order_id: str) -> Dict[str, Any]:
+        """How much of a resting order has filled: {ok, matched, original, status}."""
+        if not self.client:
+            return {"ok": False, "reason": "Polymarket client not initialized."}
+        try:
+            o = self.client.get_order(str(order_id)) or {}
+            return {"ok": True, "matched": float(o.get("size_matched") or 0), "original": float(o.get("original_size") or 0),
+                    "status": str(o.get("status", "")).lower()}
+        except Exception as e:
+            return {"ok": False, "reason": f"could not read the order: {e}"}
+
+    def cancel_live_order(self, order_id: str) -> Dict[str, Any]:
+        if not self.client:
+            return {"ok": False, "reason": "Polymarket client not initialized."}
+        try:
+            from py_clob_client_v2 import OrderPayload
+            resp = self.client.cancel_order(OrderPayload(orderID=str(order_id)))
+            return {"ok": True, "resp": resp}
+        except Exception as e:
+            return {"ok": False, "reason": f"cancel failed: {e}"}
 
     def execute_live_5m_order(
         self,
