@@ -20,6 +20,7 @@ class MultiCryptoPaperScalper:
         self.analyzer = analyzer
         self.activity_callback = activity_callback
         self.lock = threading.RLock()
+        self.initial_bankroll: float = initial_bankroll
         self.balance: float = initial_bankroll
         self.peak_balance: float = initial_bankroll
         self.realized_pnl: float = 0.0
@@ -256,7 +257,7 @@ class MultiCryptoPaperScalper:
             old_guard = self.day_guard
             self.day_guard = DayGuard(300, target=self.day_guard.target, streak=self.day_guard.streak,
                                       watch_rounds=self.day_guard.watch_rounds, enabled=self.day_guard.enabled,
-                                      loss_limit=self.day_guard.loss_limit)
+                                      loss_limit=self.day_guard.loss_limit, win_cooldown=self.day_guard.win_cooldown)
             self.day_guard.path = old_guard.path                # a reset starts the day plan fresh too
             self.day_guard._save()
             self._reviews = []
@@ -265,6 +266,24 @@ class MultiCryptoPaperScalper:
             self.waiting_for_next_round = False
             self.target_round_ts = 0
             self.last_entry_time = 0.0
+
+    def flatten_and_reset(self) -> Dict[str, Any]:
+        """Dashboard button (user's request 2026-11-29): close any open paper trade and reset everything -
+        balance, trade list, day plan, streaks and cool-down - without restarting. Paper only."""
+        if self.trading_mode == "LIVE":
+            return {"ok": False, "reason": "Live mode is on: switch to paper first (use Cash out for a live trade)."}
+        with self.lock:
+            was_on = self.is_enabled
+            dropped = len(self.active_trades)
+            self.reset(self.initial_bankroll)
+            self.is_enabled = was_on                             # keep running if it was running
+            cur = int(time.time()) // 300 * 300
+            self.rejected_rounds.add(f"{cur}_TREND1")           # start with the next round
+        if self.activity_callback:
+            self.activity_callback("5M_SCALP", "5M: flattened and reset",
+                                   f"Closed {dropped} open trade(s); balance ${self.balance:.2f}, day plan back to $0. "
+                                   "Trading again from the next round.", "info")
+        return {"ok": True, "balance": self.balance, "closed": dropped}
 
     def process_tick(self) -> Dict[str, Any]:
         """

@@ -518,3 +518,27 @@ class TestExecutorMarketOrders(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTrend1FlattenReset(unittest.TestCase):
+    def test_paper_flatten_and_reset_keeps_it_running(self):
+        an = MagicMock()
+        s = Btc5mPaperScalper(an, initial_bankroll=200.0, auto_start=False)
+        s.is_enabled = True
+        s.balance, s.realized_pnl = 161.5, -38.5
+        s.day_guard.day_pnl, s.day_guard.loss_hit = -38.5, True
+        s.trade_history = [MagicMock()]
+        out = s.flatten_and_reset()
+        self.assertTrue(out["ok"])
+        self.assertTrue(s.is_enabled)
+        self.assertEqual((s.balance, s.realized_pnl, s.trade_history), (200.0, 0.0, []))
+        self.assertEqual((s.day_guard.day_pnl, s.day_guard.loss_hit), (0.0, False))
+
+    def test_refused_in_live_mode(self):
+        s = Btc5mPaperScalper(MagicMock(), initial_bankroll=200.0, auto_start=False)
+        s.trading_mode = "LIVE"
+        s.balance = 1.98
+        out = s.flatten_and_reset()
+        self.assertFalse(out["ok"])
+        self.assertEqual(s.balance, 1.98)
+

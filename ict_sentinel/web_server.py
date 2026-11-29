@@ -1007,6 +1007,9 @@ svg.es{width:100%;height:100%;overflow:visible}
           <button class="btn btn-demo" style="padding:4px 9px;font-size:10px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.15)" onclick="polyForceSettle()" title="Force-settle any expired rounds directly against Polymarket contracts">
             ⚡ Sync / Settle
           </button>
+          <button class="btn btn-demo" style="padding:4px 9px;font-size:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4)" onclick="flattenReset('5m')" title="Close any open paper trade and reset balance, trades, day plan and cool-down">
+            ⟲ Flatten &amp; Reset
+          </button>
           </button>
           <!-- Mode Switcher Pill -->
           <div style="display:inline-flex;align-items:center;background:rgba(0,0,0,.6);border:1px solid rgba(255,255,255,.15);border-radius:6px;padding:2px;gap:2px">
@@ -1582,6 +1585,7 @@ svg.es{width:100%;height:100%;overflow:visible}
             <span class="tab-badge" style="background:rgba(99,102,241,.2);color:#A5B4FC;margin-left:6px">BTC ONLY · PAPER · NO ORDERS</span>
           </div>
           <button id="pm15Toggle" class="btn btn-demo" style="padding:4px 10px;font-size:10px" onclick="pm15Toggle()">…</button>
+          <button class="btn btn-demo" style="padding:4px 9px;font-size:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4)" onclick="flattenReset('15m')" title="Close any open paper trade and reset balance, trades, day plan and cool-down">⟲ Flatten &amp; Reset</button>
         </div>
         <div style="display:flex;align-items:center;gap:12px;font-size:11px;font-family:'JetBrains Mono',monospace;flex-wrap:wrap">
           <span style="color:var(--tx2)">Bankroll: <b id="pm15Bal" style="color:var(--tx1)">$0.00</b></span>
@@ -4470,6 +4474,15 @@ async function poly5mCashout(sym) {
   }
 }
 
+async function flattenReset(bot) {
+  const name = bot === '5m' ? '5-minute' : '15-minute';
+  if (!confirm('Flatten & reset the ' + name + ' paper bot?\n\nCloses any open paper trade and resets the balance, trade list, day plan and cool-down to a fresh start. It keeps running and trades from the next round.')) return;
+  let d = {};
+  try { d = await (await fetch('/api/polymarket/' + bot + '/reset-all', {method: 'POST'})).json(); } catch (e) {}
+  if (!d.ok) { alert('Not reset: ' + (d.reason || 'no answer from the server')); return; }
+  if (bot === '5m') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
+}
+
 async function polyForceSettle() {
   const res = await fetch('/api/polymarket/5m/settle', { method: 'POST' });
   const d = await res.json();
@@ -4627,6 +4640,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "is_enabled": is_active})
         elif self.path == "/api/polymarket/15m/toggle":
             self._json({"ok": True, "is_enabled": POLY_BOT.btc_15m.toggle()})
+        elif self.path == "/api/polymarket/5m/reset-all":
+            self._json(POLY_BOT.btc_scalper.flatten_and_reset())
+        elif self.path == "/api/polymarket/15m/reset-all":
+            self._json(POLY_BOT.btc_15m.flatten_and_reset())
         elif self.path == "/api/polymarket/5m/cashout":
             body = self._read_body()
             sym = body.get("symbol", "")

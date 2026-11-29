@@ -232,3 +232,26 @@ class TestTrend15mHoldToClose(unittest.TestCase):
         self.assertIsNone(b.active)
         self.assertEqual(b.history[0]["status"], "LOST")
         self.assertIn("held to the result", b.history[0]["notes"][0])
+
+
+class TestTrend15mFlattenReset(unittest.TestCase):
+    def test_flatten_and_reset_clears_everything(self):
+        import tempfile, os, json
+        an = FakeAnalyzer()
+        an.set(R - 900, 0.99, 0.01, winner="UP")
+        an.set(R, 0.50, 0.51, 0.49, 0.50)
+        b = Trend15mBot(an, stake=20.0, bankroll=400.0, day_target=25.0, day_loss_limit=30.0, auto_start=False)
+        path = os.path.join(tempfile.mkdtemp(), "day_plan_15m.json")
+        b.day_guard.attach(path)
+        b.tick(R + 11)
+        self.assertIsNotNone(b.active)
+        b.history = [{"pnl": -20.0}]
+        b.day_guard.day_pnl, b.day_guard.loss_streak, b.day_guard.need_agree = -20.0, 2, True
+        out = b.flatten_and_reset()
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["closed"], 1)
+        self.assertIsNone(b.active)
+        self.assertEqual((b.balance, b.history, b.realized_pnl), (400.0, [], 0.0))
+        self.assertEqual((b.day_guard.day_pnl, b.day_guard.loss_streak, b.day_guard.need_agree), (0.0, 0, False))
+        self.assertEqual(json.load(open(path))["day_pnl"], 0.0)          # the saved day plan is fresh too
+

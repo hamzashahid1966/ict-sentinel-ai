@@ -71,6 +71,29 @@ class Trend15mBot:
         if auto_start:
             self.start()
 
+    def flatten_and_reset(self) -> Dict[str, Any]:
+        """Dashboard button (user's request 2026-11-29): close any open paper trade and reset everything -
+        balance, trade list, day plan, streaks and cool-down - without restarting."""
+        with self.lock:
+            dropped = 1 if self.active is not None else 0
+            self.active = None
+            self.balance = self.starting_balance
+            self.realized_pnl = 0.0
+            self.fees_paid = 0.0
+            self.history = []
+            self._reviews = []
+            self._review_at = {}
+            self.decided_rounds = {int(time.time()) // ROUND * ROUND}    # start with the next round
+            old = self.day_guard
+            self.day_guard = DayGuard(ROUND, target=old.target, streak=old.streak, watch_rounds=old.watch_rounds,
+                                      enabled=old.enabled, loss_limit=old.loss_limit, win_cooldown=old.win_cooldown)
+            self.day_guard.path = old.path
+            if old.path:
+                self.day_guard._save()
+        self._log("15M: flattened and reset", f"Closed {dropped} open trade(s); balance ${self.balance:.2f}, "
+                  "day plan back to $0. Trading again from the next round.")
+        return {"ok": True, "balance": self.balance, "closed": dropped}
+
     def start(self):
         """Start the once-a-second loop (the web server does this; tests and scripts never do)."""
         if self._thread is None:
