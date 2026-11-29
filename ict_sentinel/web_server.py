@@ -4514,6 +4514,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/", "/index.html"):
             self._html(HTML)
+        elif self.path == "/healthz":                     # tiny reply for Render's health checks (2 bytes)
+            self._send_body(b"ok", "text/plain")
         elif self.path == "/api/state":
             self._json(BOT.get_full_state())
         elif self.path.split("?")[0] == "/api/crypto/state":

@@ -20,7 +20,7 @@ COPY . .
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:${PORT}/ || exit 1
+  CMD curl -f http://localhost:${PORT}/healthz || exit 1
 
 CMD ["python3", "main.py", "--web"]
 
