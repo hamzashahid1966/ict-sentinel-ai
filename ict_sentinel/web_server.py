@@ -4868,6 +4868,39 @@ def arm_5m_paper_bot(poly_bot) -> bool:
     return True
 
 
+def keep_awake_url() -> Optional[str]:
+    """Render's free plan puts a web service to sleep after 15 minutes without outside visits, which stops the
+    bots. On Render (it sets RENDER_EXTERNAL_URL) the server visits its own public /healthz every 9 minutes;
+    that request goes out through Render's front door, so it counts as a visit. KEEP_AWAKE=0 turns it off."""
+    import os
+    base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if not base or os.environ.get("KEEP_AWAKE", "1") == "0":
+        return None
+    return base + "/healthz"
+
+
+def start_keep_awake(interval: int = 540):
+    url = keep_awake_url()
+    if not url:
+        return None
+    import threading
+    import time as _t
+    import urllib.request
+
+    def loop():
+        while True:
+            _t.sleep(interval)
+            try:
+                urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "keep-awake"}), timeout=30).read()
+            except Exception as e:
+                print(f"[keep-awake] {e}", flush=True)
+
+    th = threading.Thread(target=loop, name="keep-awake", daemon=True)
+    th.start()
+    print(f"[*] keep-awake: visiting {url} every {interval // 60} min", flush=True)
+    return th
+
+
 def start_live_order_book():
     """Feed the Polymarket 5-minute bot live order-book prices over WebSocket (POLY_LIVE_BOOK=0 turns it
     off). The bot falls back to the REST book by itself whenever the stream is down."""
@@ -4939,6 +4972,7 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
         start_trend_scheduler()
         POLY_BOT.btc_15m.start()                             # 15-minute paper bot (same rule, $20 a trade)
     start_live_order_book()
+    start_keep_awake()                                       # Render only: keeps the free server from sleeping
     POLY_BOT.btc_late.start()                                # late-favourite 5-minute paper bot (experiment)
     if only == "pm5m":
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),

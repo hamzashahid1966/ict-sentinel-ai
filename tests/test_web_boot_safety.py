@@ -78,5 +78,17 @@ class TestPm5mOnlyMode(unittest.TestCase):
             self.assertEqual(server_only_mode(), "")
 
 
+
+class TestKeepAwake(unittest.TestCase):
+    def test_only_on_render(self):
+        from ict_sentinel.web_server import keep_awake_url
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(keep_awake_url())                    # the Mac: never
+        with patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://x.onrender.com/"}, clear=True):
+            self.assertEqual(keep_awake_url(), "https://x.onrender.com/healthz")
+        with patch.dict(os.environ, {"RENDER_EXTERNAL_URL": "https://x.onrender.com", "KEEP_AWAKE": "0"}, clear=True):
+            self.assertIsNone(keep_awake_url())
+
+
 if __name__ == "__main__":
     unittest.main()
