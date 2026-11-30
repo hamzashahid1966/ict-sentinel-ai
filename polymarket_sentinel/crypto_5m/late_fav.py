@@ -9,9 +9,17 @@ WHY      On 3 recorded days (Nov 28-30, research/pm5m_fair_value_test.py) favour
          left won 77-81% while their price said ~71% (+$0.75 to +$1.36 per $10 trade, every day green). Nearby
          settings did not, so it may be luck: this paper bot tests it on rounds it has never seen.
          No day plan, so it trades every qualifying round and collects data quickly.
+FILTER   (optional, second paper bot "LATE-F", user's go-ahead 2026-11-30, fixed before testing)
+         skip_hours=(12, 24): no trades from 12:00 to 23:59 UTC (US hours). On Nov 28-30 the rule made +$170
+         in 00-12 UTC and lost -$68 in 12-24 UTC; online on Nov 30 it lost 8 of 15 trades after 14:40 UTC.
+         max_speed=5.0: skip when BTC moved >= $5 a second (RMS of 1-second moves over the last 5 minutes);
+         at $5-7/s the rule won only 50% (10 trades). Both found after looking at the results, so the
+         filtered bot runs beside the unfiltered one on the same rounds to see if it really helps.
 """
+import collections
+import math
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from .trend_15m import Trend15mBot, fee
 
@@ -24,13 +32,65 @@ class LateFavBot(Trend15mBot):
 
     def __init__(self, analyzer, activity_callback=None, *, stake: float = 10.0, bankroll: float = 200.0,
                  fav_min: float = 0.60, fav_max: float = 0.80, window_start: int = 120, window_end: int = 90,
-                 enabled: bool = True, auto_start: bool = True):
+                 enabled: bool = True, auto_start: bool = True, skip_hours: Optional[Tuple[int, int]] = None,
+                 max_speed: Optional[float] = None, tag: str = "LATE", log_cat: str = "5M_LATE"):
+        self.TAG, self.LOG_CAT = tag, log_cat
+        self.skip_hours, self.max_speed = skip_hours, max_speed
+        self._ticks = collections.deque(maxlen=400)           # (time, BTC price), about one a second
         super().__init__(analyzer, activity_callback, stake=stake, bankroll=bankroll, min_price=fav_min,
                          max_price=fav_max, entry_seconds=self.ROUND_S - window_start,
                          latest_entry_seconds=self.ROUND_S - window_end, half_at=None, rest_at=None,
                          single_tp=None, late_exit_seconds=None, limit_exits=False, day_target=None,
                          enabled=enabled, auto_start=auto_start)
         self.window_start, self.window_end = window_start, window_end
+
+    # ---------------------------------------------------------------- BTC speed
+    def _sample(self, now: float):
+        feed = getattr(self.analyzer, "feed", None)
+        if feed is None:
+            return
+        try:
+            if hasattr(feed, "is_warm") and not feed.is_warm("BTC"):
+                return
+            px = float(feed.get_price("BTC"))
+        except Exception:
+            return
+        if px > 0 and (not self._ticks or now - self._ticks[-1][0] >= 0.5):
+            self._ticks.append((now, px))
+
+    def btc_speed(self, now: float) -> Optional[float]:
+        """RMS of the 1-second BTC moves over the last 5 minutes ($ per second); None with under 100 s of data."""
+        pts, nxt = [], now - 300
+        for t, p in self._ticks:
+            if t >= nxt:
+                pts.append(p)
+                nxt = t + 1
+        if len(pts) < 100:
+            return None
+        d = [b - a for a, b in zip(pts, pts[1:])]
+        return math.sqrt(sum(x * x for x in d) / len(d))
+
+    def tick(self, now: Optional[float] = None):
+        import time as _t
+        now = _t.time() if now is None else now
+        if self.max_speed is not None:
+            self._sample(now)
+        super().tick(now)
+
+    def _filter_skip(self, r: int, now: float) -> Optional[str]:
+        """Why the filter skips this round (None = trade it)."""
+        if self.skip_hours:
+            h = datetime.fromtimestamp(r, timezone.utc).hour
+            a, b = self.skip_hours
+            if a <= h < b:
+                return f"US hours ({a:02d}:00-{b % 24:02d}:00 UTC): BTC swings too much late in the round."
+        if self.max_speed is not None:
+            sp = self.btc_speed(now)
+            if sp is None:
+                return "BTC speed not known yet (needs 100 s of prices after a restart)."
+            if sp >= self.max_speed:
+                return f"BTC is fast: ${sp:.1f} a second (limit ${self.max_speed:g}); a late lead can vanish."
+        return None
 
     def _maybe_enter(self, now: float):
         r = int(now) // self.ROUND_S * self.ROUND_S
@@ -41,6 +101,11 @@ class LateFavBot(Trend15mBot):
             return
         m = self._market(r)
         if not m.get("found") or m.get("price_source") != "clob":
+            return
+        why_skip = self._filter_skip(r, now)
+        if why_skip:
+            self.decided_rounds.add(r)
+            self._log(f"{self.TAG}: skip round (filter)", why_skip)
             return
         side, px = None, None
         for s_, key in (("UP", "price_up"), ("DOWN", "price_down")):
@@ -53,7 +118,7 @@ class LateFavBot(Trend15mBot):
         if side is None:
             if now >= r + self.latest_entry_seconds - 1:      # last second of the window: log the skip once
                 self.decided_rounds.add(r)
-                self._log("LATE: skip round (no favourite at 60-80c)",
+                self._log(f"{self.TAG}: skip round (no favourite at 60-80c)",
                           f"UP {float(m.get('price_up') or 0) * 100:.0f}c / DOWN {float(m.get('price_down') or 0) * 100:.0f}c "
                           f"between {self.window_start} and {self.window_end} s before the close.")
             return                                           # keep looking until the window ends
@@ -63,25 +128,31 @@ class LateFavBot(Trend15mBot):
         shares = self.stake / px
         commission = fee(shares, px)
         if self.stake + commission > self.balance:
-            self._log("LATE: not enough paper balance", f"Need ${self.stake + commission:.2f}, have ${self.balance:.2f}.",
+            self._log(f"{self.TAG}: not enough paper balance", f"Need ${self.stake + commission:.2f}, have ${self.balance:.2f}.",
                       "warning")
             return
         left = int(r + self.ROUND_S - now)
+        speed = self.btc_speed(now)
         self.balance -= self.stake + commission
         self.fees_paid += commission
         self.active = {"round_ts": r, "side": side, "entry": px, "shares": shares, "cost": self.stake,
                        "commission": commission, "half_sold": False, "banked": 0.0,
                        "opened": datetime.now(timezone.utc).isoformat(), "notes": [], "market": None,
-                       "snapshot": {"shares": shares, "cost": self.stake, "commission": commission},
+                       "snapshot": {"shares": shares, "cost": self.stake, "commission": commission,
+                                    "btc_speed": None if speed is None else round(speed, 2)},
                        "why": f"{left} s before the close the market favoured {side} at {px * 100:.0f}c "
                               f"(the rule buys the favourite at {self.min_price * 100:.0f}-{self.max_price * 100:.0f}c "
                               f"with {self.window_start}-{self.window_end} s left) and holds to the result."}
-        self._log(f"LATE: BUY {side} @ {px * 100:.0f}c (${self.stake:g})",
+        self._log(f"{self.TAG}: BUY {side} @ {px * 100:.0f}c (${self.stake:g})",
                   f"{left} s left; {shares:.2f} shares, fee ${commission:.3f}. Held to the result.", "accent")
 
     def get_state(self) -> Dict[str, Any]:
         st = super().get_state()
         st["rule"] = {"fav_min": self.min_price, "fav_max": self.max_price, "window_start": self.window_start,
-                      "window_end": self.window_end, "hold_to_close": True}
+                      "window_end": self.window_end, "hold_to_close": True,
+                      "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed}
+        st["tag"] = self.TAG
+        st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(
+            self.btc_speed(self.last_tick or 0))
         st["history"] = st["history"][:15]
         return st

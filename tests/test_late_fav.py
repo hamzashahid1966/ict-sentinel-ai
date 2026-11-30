@@ -90,5 +90,76 @@ class TestLateFav(unittest.TestCase):
         self.assertEqual(b.get_state()["timeframe"], "5m")
 
 
+class FakeFeed:
+    def __init__(self):
+        self.px = 60000.0
+
+    def is_warm(self, coin):
+        return True
+
+    def get_price(self, coin):
+        return self.px
+
+
+def filtered(an, step):
+    """A filtered bot whose BTC price moves `step` $ every second for the 5 minutes before the round."""
+    an.feed = FakeFeed()
+    b = LateFavBot(an, auto_start=False, skip_hours=(12, 24), max_speed=5.0, tag="LATE-F")
+    for i in range(300):
+        an.feed.px += step if i % 2 else -step
+        b.tick(R - 120 + i)
+    return b
+
+
+AM = R - R % 86400 + 3 * 3600                # a 03:00 UTC round
+PM = AM + 11 * 3600                          # a 14:00 UTC round
+
+
+class TestLateFavFilter(unittest.TestCase):
+    def test_calm_btc_in_the_morning_trades(self):
+        an = FakeAnalyzer()
+        an.set(AM, 0.72, 0.29)
+        b = filtered(an, 2.0)
+        self.assertAlmostEqual(b.btc_speed(AM + 180), 2.0, places=1)
+        b.tick(AM + 185)
+        self.assertEqual(b.active["side"], "UP")
+        self.assertEqual(b.active["snapshot"]["btc_speed"], 2.0)
+
+    def test_fast_btc_skips_the_round(self):
+        an = FakeAnalyzer()
+        an.set(AM, 0.72, 0.29)
+        b = filtered(an, 6.0)
+        b.tick(AM + 185)
+        self.assertIsNone(b.active)
+        self.assertIn(AM, b.decided_rounds)
+
+    def test_us_hours_skip(self):
+        an = FakeAnalyzer()
+        an.feed = FakeFeed()
+        an.set(PM, 0.72, 0.29)
+        an.set(AM, 0.72, 0.29)
+        b = LateFavBot(an, auto_start=False, skip_hours=(12, 24), tag="LATE-F")
+        b.tick(AM + 185)                                   # 03:00 UTC round, no speed rule: trades
+        self.assertIsNotNone(b.active)
+        b.active = None
+        b.tick(PM + 185)                                   # 14:00 UTC round: skipped
+        self.assertIsNone(b.active)
+        self.assertIn(PM, b.decided_rounds)
+
+    def test_no_speed_data_yet_skips(self):
+        an = FakeAnalyzer()
+        an.set(AM, 0.72, 0.29)
+        an.feed = FakeFeed()
+        b = LateFavBot(an, auto_start=False, max_speed=5.0)
+        b.tick(AM + 185)                                   # just restarted: under 100 s of prices
+        self.assertIsNone(b.active)
+
+    def test_unfiltered_bot_unchanged(self):
+        st = bot(FakeAnalyzer()).get_state()
+        self.assertIsNone(st["rule"]["skip_hours"])
+        self.assertIsNone(st["rule"]["max_speed"])
+        self.assertEqual(st["tag"], "LATE")
+
+
 if __name__ == "__main__":
     unittest.main()

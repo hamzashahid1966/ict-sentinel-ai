@@ -89,6 +89,11 @@ class PolymarketController:
         # Experiment (2026-11-30): late-favourite paper bot on the 5-minute rounds, $10, no day plan.
         self.btc_late = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=10.0, bankroll=200.0, enabled=True, auto_start=False)
+        # Same rule with a filter (2026-11-30, after 8 losses in 15 online trades in US hours): no trades
+        # 12:00-24:00 UTC and none while BTC moves >= $5 a second. Runs beside btc_late on the same rounds.
+        self.btc_late_f = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                     stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                     skip_hours=(12, 24), max_speed=5.0, tag="LATE-F", log_cat="5M_LATE_F")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -466,6 +471,7 @@ class PolymarketController:
             "btc_5m": btc_5m_state,
             "btc_15m": self.btc_15m.get_state(),
             "btc_late": self.btc_late.get_state(),
+            "btc_late_f": self.btc_late_f.get_state(),
             "live_account": self.get_live_account_status()
         }
 
