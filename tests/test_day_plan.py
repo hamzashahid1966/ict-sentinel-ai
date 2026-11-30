@@ -31,8 +31,8 @@ class TestDayGuard(unittest.TestCase):
         g.record(-3.0, DAY + 300, R5 + 300)
         self.assertIsNone(g.blocked(DAY + 600, R5 + 600))                # +$9: keep going
         msg = g.record(14.0, DAY + 600, R5 + 600)                         # +$23
-        self.assertIn("Day target reached", msg)
-        self.assertIn("Day target reached", g.blocked(DAY + 900, R5 + 900))
+        self.assertIn("Target reached", msg)
+        self.assertIn("Target reached", g.blocked(DAY + 900, R5 + 900))
         self.assertEqual(g.state(DAY + 900)["status"], "target")
         nxt = int(datetime(2026, 11, 29, 0, 0, 5, tzinfo=timezone.utc).timestamp())   # 03:00 at UTC+3
         self.assertIsNone(g.blocked(nxt, nxt - nxt % 300))
@@ -46,8 +46,8 @@ class TestDayGuard(unittest.TestCase):
         self.assertIsNone(g.record(-20.0, DAY, R5 + 600))                 # -$25: keep going
         self.assertIsNone(g.blocked(DAY, R5 + 1800))
         msg = g.record(-6.0, DAY, R5 + 1800)                              # -$31
-        self.assertIn("Daily loss stop", msg)
-        self.assertIn("Daily loss stop", g.blocked(DAY, R5 + 2100))
+        self.assertIn("Loss stop", msg)
+        self.assertIn("Loss stop", g.blocked(DAY, R5 + 2100))
         st = g.state(DAY)
         self.assertEqual((st["status"], st["loss_limit"]), ("loss", 30.0))
         nxt = int(datetime(2026, 11, 29, 0, 0, 5, tzinfo=timezone.utc).timestamp())
@@ -278,3 +278,31 @@ class TestFifteenMinuteBotDayPlan(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDayGuardFromReset(unittest.TestCase):
+    """The bots count from the last reset, not per UTC day (user's choice 2026-11-30)."""
+
+    def test_no_rollover_at_midnight(self):
+        g = DayGuard(300, target=25.0, loss_limit=30.0, per_day=False)
+        g._new_day(DAY)
+        g.record(-7.77, DAY, R5)                                          # yesterday afternoon
+        g.blocked(DAY + 86400, R5 + 86400)                                # next day: still the same plan
+        self.assertEqual(g.day_pnl, -7.77)
+        msg = None
+        for i in range(4):
+            msg = g.record(8.0, DAY + 86400, R5 + 86400 + 300 * i) or msg
+        self.assertFalse(g.target_hit)                                    # +24.23 since reset: not yet
+        msg = g.record(1.0, DAY + 86400, R5 + 86400 + 1500)
+        self.assertTrue(g.target_hit)
+        self.assertIn("until you press Flatten & Reset", msg)
+        self.assertEqual(g.state(DAY + 86400)["per_day"], False)
+
+    def test_saved_plan_loads_on_a_later_day(self):
+        import json, os, tempfile
+        path = os.path.join(tempfile.mkdtemp(), "plan.json")
+        json.dump({"day": "2000-01-01", "day_pnl": -12.5, "trades": 3, "won": 1, "lost": 2}, open(path, "w"))
+        g = DayGuard(300, target=25.0, per_day=False)
+        g.attach(path)
+        self.assertEqual((g.day_pnl, g.trades), (-12.5, 3))
+

@@ -52,7 +52,7 @@ class Trend15mBot:
         # The user's day plan (day_plan.py) when day_target is set: stop for the day at +day_target, cool down
         # 3 rounds after 3 losses in a row (no cool-down after wins, 2026-11-29), then trade only when the BTC trend agrees.
         self.day_guard = DayGuard(ROUND, target=day_target if day_target else 0.0, enabled=bool(day_target),
-                                  loss_limit=day_loss_limit)
+                                  loss_limit=day_loss_limit, per_day=False)   # counts from the last reset (2026-11-30)
         self.market_minutes = market_minutes
         self._reviews: List[Dict[str, Any]] = []
         self._review_at: Dict[int, float] = {}
@@ -86,7 +86,8 @@ class Trend15mBot:
             self.decided_rounds = {int(time.time()) // ROUND * ROUND}    # start with the next round
             old = self.day_guard
             self.day_guard = DayGuard(ROUND, target=old.target, streak=old.streak, watch_rounds=old.watch_rounds,
-                                      enabled=old.enabled, loss_limit=old.loss_limit, win_cooldown=old.win_cooldown)
+                                      enabled=old.enabled, loss_limit=old.loss_limit, win_cooldown=old.win_cooldown,
+                                      per_day=old.per_day)
             self.day_guard.path = old.path
             if old.path:
                 self.day_guard._save()

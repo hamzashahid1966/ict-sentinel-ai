@@ -2320,7 +2320,7 @@ async function loadPm15State() {
   const rule15 = 'Follow the previous 15-minute round\'s winner with $' + d.stake + ', only at ' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢, about ' + r.entry_seconds + ' s into the round. ' +
     (holdOnly ? 'Hold to the result, no early sells (hold-to-close trial)' : r.single_tp != null ? 'Sell all at +' + Math.round(r.single_tp * 100) + '%' : 'Sell half at +' + Math.round((r.half_at || 0) * 100) + '%, the rest at +' + Math.round((r.rest_at || 0) * 100) + '%') +
     (r.limit_exits ? ' with limit sell orders (no fee)' : '') + (r.late_exit_seconds ? '; in the last ' + (r.late_exit_seconds >= 120 ? Math.round(r.late_exit_seconds / 60) + ' min' : r.late_exit_seconds + ' s') + ' sell what is left if under ' + Math.round((r.late_exit_price || 0.30) * 100) + '¢' : '') + '; otherwise hold to the result.' +
-    (d.day_plan && d.day_plan.enabled ? ' Day plan: stop at +$' + d.day_plan.target + (d.day_plan.loss_limit ? ' or −$' + d.day_plan.loss_limit : '') + ' a day; cool down after 3 losses in a row.' : '');
+    (d.day_plan && d.day_plan.enabled ? ' Day plan: stop at +$' + d.day_plan.target + (d.day_plan.loss_limit ? ' or −$' + d.day_plan.loss_limit : '') + ' (counted from the last reset); cool down after 3 losses in a row.' : '');
   $('pm15Rule').innerHTML = '🎯 <b style="color:#A5B4FC">RULE:</b> about <b>' + r.entry_seconds + ' s</b> into each 15-minute round, buy the side that won the <b>previous round</b> with <b>$' +
     d.stake + '</b>, only at <b>' + Math.round((r.min_price || 0) * 100) + '–' + Math.round(r.max_price * 100) + '¢</b>. Then ' + exits + late + '; otherwise hold to the result. Fake money, live Polymarket prices, fees included.';
   const t = d.active_trade;
@@ -2400,7 +2400,7 @@ function dayPlanBar(dp) {
   const streak = dp.win_streak ? dp.win_streak + ' win' + (dp.win_streak > 1 ? 's' : '') + ' in a row'
     : (dp.loss_streak ? dp.loss_streak + ' loss' + (dp.loss_streak > 1 ? 'es' : '') + ' in a row' : 'no streak');
   return '<div style="background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
-    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><span>📅 <b style="color:var(--tx1)">Today</b> (day starts 00:00 UTC = ' + storyClock(dp.next_day_ts) + ' your time): <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + ';font-family:\'JetBrains Mono\',monospace">' + storyMoney(pnl) + '</b> of the <b>$' + tgt + '</b> target' + (dp.loss_limit ? ' (loss stop at −$' + dp.loss_limit + ')' : '') + ' · ' +
+    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><span>📅 ' + (dp.per_day === false ? '<b style="color:var(--tx1)">Since reset</b> (' + storyClock(dp.started) + ' your time; counts until you press Flatten &amp; Reset): ' : '<b style="color:var(--tx1)">Today</b> (day starts 00:00 UTC = ' + storyClock(dp.next_day_ts) + ' your time): ') + '<b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + ';font-family:\'JetBrains Mono\',monospace">' + storyMoney(pnl) + '</b> of the <b>$' + tgt + '</b> target' + (dp.loss_limit ? ' (loss stop at −$' + dp.loss_limit + ')' : '') + ' · ' +
     dp.won + 'W ' + dp.lost + 'L · ' + streak + (dp.loss_streak ? ' (cool-down at ' + dp.streak_limit + ' losses)' : '') + '</span>' +
     '<span style="color:' + col + ';font-weight:700">● ' + trendEsc(dp.text) + '</span></div>' +
     '<div style="height:5px;background:rgba(255,255,255,.06);border-radius:3px;margin-top:6px;overflow:hidden"><div style="height:100%;width:' + pct.toFixed(0) + '%;background:' + (pnl >= tgt ? '#A5B4FC' : 'var(--gr)') + '"></div></div>' +
@@ -2444,8 +2444,8 @@ function activeStory(key, why, market, rule) {
     '<div style="padding:2px 4px 2px 14px;line-height:1.55">' + storySection('🧭', 'Why', trendEsc(why || '')) +
     storySection('📊', 'Market check', market ? trendEsc(market.text) : 'Not recorded.') + storySection('📐', 'Strategy', trendEsc(rule || '')) + '</div></details>';
 }
-let TREND5_RULE = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Limit sell orders wait for half at +30% and the rest at +45% (no fee); in the last 60 s sell what is left if under 30¢; otherwise hold to the result. Day plan: stop at +$25 or −$30 a day; cool down after 3 losses in a row.';
-const TREND5_HOLD = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Hold to the result, no early sells (hold-to-close trial). Day plan: stop at +$25 or −$30 a day; cool down after 3 losses in a row.';
+let TREND5_RULE = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Limit sell orders wait for half at +30% and the rest at +45% (no fee); in the last 60 s sell what is left if under 30¢; otherwise hold to the result. Day plan: stop at +$25 or −$30 (counted from the last reset); cool down after 3 losses in a row.';
+const TREND5_HOLD = 'Follow the previous 5-minute round\'s winner, only at 50–85¢, about 10 s into the round. Hold to the result, no early sells (hold-to-close trial). Day plan: stop at +$25 or −$30 (counted from the last reset); cool down after 3 losses in a row.';
 function trend5Parts(reason) {
   const parts = String(reason || '').split(' | ');
   return {why: parts[0].replace(/^\[TREND1[^\]]*\]\s*/, ''), events: parts.slice(1)};

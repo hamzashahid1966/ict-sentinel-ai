@@ -81,7 +81,8 @@ class MultiCryptoPaperScalper:
         # The user's day plan (2026-11-28, polymarket_sentinel/crypto_5m/day_plan.py): stop for the day at +$25
         # (00:00-24:00 UTC) or at -$30, cool down 3 rounds after 3 losses in a row (not after wins, 2026-11-29) and then trade only
         # when the BTC trend agrees; every trade records the market check and, after its round, a review.
-        self.day_guard = DayGuard(300, target=25.0, streak=3, watch_rounds=3, loss_limit=30.0)
+        self.day_guard = DayGuard(300, target=25.0, streak=3, watch_rounds=3, loss_limit=30.0,
+                                  per_day=False)          # counts from the last reset (user, 2026-11-30)
         self.market_minutes: int = 15
         self._reviews: List[Btc5mTrade] = []
         self._review_at: Dict[int, float] = {}
@@ -257,7 +258,8 @@ class MultiCryptoPaperScalper:
             old_guard = self.day_guard
             self.day_guard = DayGuard(300, target=self.day_guard.target, streak=self.day_guard.streak,
                                       watch_rounds=self.day_guard.watch_rounds, enabled=self.day_guard.enabled,
-                                      loss_limit=self.day_guard.loss_limit, win_cooldown=self.day_guard.win_cooldown)
+                                      loss_limit=self.day_guard.loss_limit, win_cooldown=self.day_guard.win_cooldown,
+                                      per_day=self.day_guard.per_day)
             self.day_guard.path = old_guard.path                # a reset starts the day plan fresh too
             self.day_guard._save()
             self._reviews = []

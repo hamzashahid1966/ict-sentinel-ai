@@ -169,19 +169,25 @@ class DayGuard:
     """Daily profit target and win/loss-streak cool-downs for one bot."""
 
     def __init__(self, round_seconds: int, target: float = 20.0, streak: int = 3, watch_rounds: int = 3,
-                 enabled: bool = True, loss_limit: Optional[float] = 30.0, win_cooldown: bool = False):
+                 enabled: bool = True, loss_limit: Optional[float] = 30.0, win_cooldown: bool = False,
+                 per_day: bool = True):
         self.round_seconds, self.target, self.streak, self.watch_rounds = round_seconds, target, streak, watch_rounds
         # Cool down after `streak` wins in a row too? Off (user's choice 2026-11-29): only losing streaks cool
         # down; winning runs keep trading until the day target.
         self.win_cooldown = win_cooldown
         self.loss_limit = loss_limit                     # stop for the day at -loss_limit dollars (None = never)
         self.enabled = enabled
+        # per_day=True: the plan starts again at 00:00 UTC. per_day=False (the bots, user's choice 2026-11-30):
+        # it counts from the last reset (Flatten & Reset) and never rolls over by itself, so +$25 means +$25 on
+        # the balance and a loss carried over has to be won back before the target stops the bot.
+        self.per_day = per_day
+        self.started: float = time.time()
         self.day: Optional[str] = None
         self.path: Optional[str] = None                  # set by attach(): the day survives a restart
         self._new_day(time.time())
 
     _SAVED = ("day", "day_pnl", "trades", "won", "lost", "win_streak", "loss_streak", "target_hit", "loss_hit",
-              "watch_until", "need_agree", "cool_reason")
+              "watch_until", "need_agree", "cool_reason", "started")
 
     def attach(self, path: str):
         """Keep today's numbers in a file: load them if the file is from today, save after every change."""
@@ -191,7 +197,7 @@ class DayGuard:
                 data = json.load(f)
         except (OSError, ValueError):
             data = None
-        if isinstance(data, dict) and data.get("day") == self._day_key(time.time()):
+        if isinstance(data, dict) and (not self.per_day or data.get("day") == self._day_key(time.time())):
             for k in self._SAVED:
                 if k in data:
                     setattr(self, k, data[k])
@@ -215,6 +221,7 @@ class DayGuard:
 
     def _new_day(self, now: float):
         self.day = self._day_key(now)
+        self.started = now
         self.day_pnl, self.trades, self.won, self.lost = 0.0, 0, 0, 0
         self.win_streak = self.loss_streak = 0
         self.target_hit = False
@@ -225,8 +232,14 @@ class DayGuard:
         if getattr(self, "path", None):
             self._save()
 
+    def _until(self) -> str:
+        return "until the new day (00:00 UTC)" if self.per_day else "until you press Flatten & Reset"
+
+    def _span(self) -> str:
+        return "today" if self.per_day else "since reset"
+
     def _roll(self, now: float):
-        if self._day_key(now) != self.day:
+        if self.per_day and self._day_key(now) != self.day:
             self._new_day(now)
 
     def blocked(self, now: float, round_ts: int) -> Optional[str]:
@@ -235,11 +248,11 @@ class DayGuard:
         if not self.enabled:
             return None
         if self.target_hit:
-            return (f"Day target reached: {self.day_pnl:+.2f}$ today (target ${self.target:g}). "
-                    f"No new trades until the new day (00:00 UTC).")
+            return (f"Target reached: {self.day_pnl:+.2f}$ {self._span()} (target ${self.target:g}). "
+                    f"No new trades {self._until()}.")
         if self.loss_hit:
-            return (f"Daily loss stop: {self.day_pnl:+.2f}$ today (stop at -${self.loss_limit:g}). "
-                    f"No new trades until the new day (00:00 UTC).")
+            return (f"Loss stop: {self.day_pnl:+.2f}$ {self._span()} (stop at -${self.loss_limit:g}). "
+                    f"No new trades {self._until()}.")
         if round_ts < self.watch_until:
             left = max(1, (self.watch_until - round_ts) // self.round_seconds)
             return f"Cooling down after {self.cool_reason}: watching the market, {left} round(s) left."
@@ -280,10 +293,10 @@ class DayGuard:
                    f"again only when the BTC trend agrees with the trade.")
         if self.day_pnl >= self.target and not self.target_hit:
             self.target_hit = True
-            msg = f"Day target reached: {self.day_pnl:+.2f}$ today. No new trades until the new day (00:00 UTC)."
+            msg = f"Target reached: {self.day_pnl:+.2f}$ {self._span()}. No new trades {self._until()}."
         if self.loss_limit is not None and self.day_pnl <= -self.loss_limit and not self.loss_hit:
             self.loss_hit = True
-            msg = f"Daily loss stop: {self.day_pnl:+.2f}$ today. No new trades until the new day (00:00 UTC)."
+            msg = f"Loss stop: {self.day_pnl:+.2f}$ {self._span()}. No new trades {self._until()}."
         return msg
 
     def correct(self, old_pnl: float, new_pnl: float, round_ts: int) -> Optional[str]:
@@ -291,7 +304,7 @@ class DayGuard:
         and re-checks the target and loss stop (a stop that only a wrong result triggered is lifted). Streaks are
         left as they are. Ignored when the trade belongs to an earlier day."""
         self._roll(time.time())
-        if self._day_key(round_ts) != self.day:
+        if (self.per_day and self._day_key(round_ts) != self.day) or (not self.per_day and round_ts < self.started - 3600):
             return None
         try:
             return self._correct(old_pnl, new_pnl)
@@ -311,9 +324,9 @@ class DayGuard:
         if not self.enabled:
             return None
         if self.target_hit and not was_target:
-            return f"Day target reached: {self.day_pnl:+.2f}$ today. No new trades until the new day (00:00 UTC)."
+            return f"Target reached: {self.day_pnl:+.2f}$ {self._span()}. No new trades {self._until()}."
         if self.loss_hit and not was_loss:
-            return f"Daily loss stop: {self.day_pnl:+.2f}$ today. No new trades until the new day (00:00 UTC)."
+            return f"Loss stop: {self.day_pnl:+.2f}$ {self._span()}. No new trades {self._until()}."
         if was_target and not self.target_hit or was_loss and not self.loss_hit:
             return f"Day plan back to trading: corrected day P&L {self.day_pnl:+.2f}$."
         return None
@@ -325,9 +338,9 @@ class DayGuard:
         if not self.enabled:
             status, text = "off", "Day plan off."
         elif self.target_hit:
-            status, text = "target", f"Target reached ({self.day_pnl:+.2f}$). Resting until the new day (00:00 UTC)."
+            status, text = "target", f"Target reached ({self.day_pnl:+.2f}$). Resting {self._until()}."
         elif self.loss_hit:
-            status, text = "loss", f"Loss stop hit ({self.day_pnl:+.2f}$). Resting until the new day (00:00 UTC)."
+            status, text = "loss", f"Loss stop hit ({self.day_pnl:+.2f}$). Resting {self._until()}."
         elif cur < self.watch_until:
             left = max(1, (self.watch_until - cur) // self.round_seconds)
             status, text = "cooling", f"Cooling down after {self.cool_reason}: {left} round(s) left to watch."
@@ -342,4 +355,5 @@ class DayGuard:
                 "trades": self.trades, "won": self.won, "lost": self.lost, "win_streak": self.win_streak,
                 "loss_streak": self.loss_streak, "streak_limit": self.streak, "watch_rounds": self.watch_rounds,
                 "status": status, "text": text, "next_day_ts": int(midnight.timestamp()),
+                "per_day": self.per_day, "started": int(self.started),
                 "watch_until": self.watch_until}
