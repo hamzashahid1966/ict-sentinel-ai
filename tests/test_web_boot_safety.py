@@ -51,5 +51,32 @@ class TestWebBootSafety(unittest.TestCase):
             crypto_bot.start.assert_not_called()
 
 
+
+class TestPm5mOnlyMode(unittest.TestCase):
+    def poly(self, mode="PAPER", live=False):
+        s = Btc5mPaperScalper(MagicMock(), initial_bankroll=200.0, auto_start=False)
+        s.trading_mode = mode
+        return SimpleNamespace(btc_scalper=s, live_executor=SimpleNamespace(is_live_enabled=live))
+
+    def test_arms_the_5m_bot_in_paper(self):
+        from ict_sentinel.web_server import arm_5m_paper_bot
+        p = self.poly()
+        self.assertTrue(arm_5m_paper_bot(p))
+        self.assertTrue(p.btc_scalper.is_enabled)
+
+    def test_never_arms_when_live(self):
+        from ict_sentinel.web_server import arm_5m_paper_bot
+        for p in (self.poly(mode="LIVE"), self.poly(live=True)):
+            self.assertFalse(arm_5m_paper_bot(p))
+            self.assertFalse(p.btc_scalper.is_enabled)
+
+    def test_mode_comes_from_the_environment(self):
+        from ict_sentinel.web_server import server_only_mode
+        with patch.dict(os.environ, {"SENTINEL_ONLY": "PM5M"}):
+            self.assertEqual(server_only_mode(), "pm5m")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(server_only_mode(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

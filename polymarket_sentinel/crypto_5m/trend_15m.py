@@ -32,6 +32,11 @@ def fee(shares: float, price: float) -> float:
 
 
 class Trend15mBot:
+    ROUND_S = ROUND          # round length in seconds (a subclass can trade another timeframe)
+    TF = "15m"
+    TAG = "15M"              # prefix of activity titles
+    LOG_CAT = "15M_TREND"
+
     def __init__(self, analyzer, activity_callback=None, *, stake: float = 20.0, bankroll: float = 400.0,
                  min_price: float = 0.50, max_price: float = 0.85, entry_seconds: int = 10, latest_entry_seconds: int = 60,
                  half_at: Optional[float] = 0.30, rest_at: Optional[float] = 0.45, single_tp: Optional[float] = None,
@@ -51,7 +56,7 @@ class Trend15mBot:
         self.limit_exits = limit_exits
         # The user's day plan (day_plan.py) when day_target is set: stop for the day at +day_target, cool down
         # 3 rounds after 3 losses in a row (no cool-down after wins, 2026-11-29), then trade only when the BTC trend agrees.
-        self.day_guard = DayGuard(ROUND, target=day_target if day_target else 0.0, enabled=bool(day_target),
+        self.day_guard = DayGuard(self.ROUND_S, target=day_target if day_target else 0.0, enabled=bool(day_target),
                                   loss_limit=day_loss_limit, per_day=False)   # counts from the last reset (2026-11-30)
         self.market_minutes = market_minutes
         self._reviews: List[Dict[str, Any]] = []
@@ -83,9 +88,9 @@ class Trend15mBot:
             self.history = []
             self._reviews = []
             self._review_at = {}
-            self.decided_rounds = {int(time.time()) // ROUND * ROUND}    # start with the next round
+            self.decided_rounds = {int(time.time()) // self.ROUND_S * self.ROUND_S}    # start with the next round
             old = self.day_guard
-            self.day_guard = DayGuard(ROUND, target=old.target, streak=old.streak, watch_rounds=old.watch_rounds,
+            self.day_guard = DayGuard(self.ROUND_S, target=old.target, streak=old.streak, watch_rounds=old.watch_rounds,
                                       enabled=old.enabled, loss_limit=old.loss_limit, win_cooldown=old.win_cooldown,
                                       per_day=old.per_day)
             self.day_guard.path = old.path
@@ -104,15 +109,17 @@ class Trend15mBot:
 
     # ---------------------------------------------------------------- helpers
     def _log(self, title: str, details: str = "", level: str = "info"):
+        if title.startswith("15M") and self.TAG != "15M":
+            title = self.TAG + title[3:]
         if self.activity_callback:
             try:
-                self.activity_callback("15M_TREND", title, details, level)
+                self.activity_callback(self.LOG_CAT, title, details, level)
             except Exception:
                 pass
 
     def _market(self, round_ts: int) -> Dict[str, Any]:
         try:
-            return self.analyzer.fetch_polymarket_market("BTC", round_ts, timeframe="15m") or {}
+            return self.analyzer.fetch_polymarket_market("BTC", round_ts, timeframe=self.TF) or {}
         except Exception:
             return {}
 
@@ -159,7 +166,7 @@ class Trend15mBot:
         self._run_reviews(now)
 
     def _maybe_enter(self, now: float):
-        r = int(now) // ROUND * ROUND
+        r = int(now) // self.ROUND_S * self.ROUND_S
         if r in self.decided_rounds or now < r + self.entry_seconds:
             return
         if self.day_guard.blocked(now, r):
@@ -171,7 +178,7 @@ class Trend15mBot:
                       f"{int(now - r)} s into the round; the rule only buys in the first {self.latest_entry_seconds} s. "
                       "Waiting for the next round.")
             return
-        prev = self._winner(r - ROUND)
+        prev = self._winner(r - self.ROUND_S)
         if prev is None:
             return                                           # not known yet: try again next second
         m = self._market(r)
@@ -271,7 +278,7 @@ class Trend15mBot:
 
     def _manage(self, now: float):
         t = self.active
-        r_end = t["round_ts"] + ROUND
+        r_end = t["round_ts"] + self.ROUND_S
         if now >= r_end:                                      # round over: settle what is left at the result
             w = self._winner(t["round_ts"])
             if w is None:
@@ -352,7 +359,7 @@ class Trend15mBot:
     def _run_reviews(self, now: float):
         """Review each closed trade once its round is over: where it closed, candles, sell early or not."""
         for h in list(self._reviews):
-            end = h["round_ts"] + ROUND
+            end = h["round_ts"] + self.ROUND_S
             if now < end + 15 or now < self._review_at.get(id(h), 0):
                 continue
             self._review_at[id(h)] = now + 20
@@ -360,7 +367,7 @@ class Trend15mBot:
             if w is None and now < end + 900:
                 continue
             try:
-                h["review"] = review_trade(h["side"], h["round_ts"], ROUND, w, h["pnl"], h.get("snapshot") or {},
+                h["review"] = review_trade(h["side"], h["round_ts"], self.ROUND_S, w, h["pnl"], h.get("snapshot") or {},
                                            h.get("sold_early", False), h.get("market"))
             except Exception:
                 continue
@@ -382,7 +389,7 @@ class Trend15mBot:
                     spot, spot_source = float(self.analyzer.feed.get_price("BTC")), "binance"
                 except Exception:
                     pass
-            return {"spot": spot, "spot_source": spot_source, "fees_paid": round(self.fees_paid, 3),"is_enabled": self.is_enabled, "trading_mode": "PAPER", "timeframe": "15m",
+            return {"spot": spot, "spot_source": spot_source, "fees_paid": round(self.fees_paid, 3),"is_enabled": self.is_enabled, "trading_mode": "PAPER", "timeframe": self.TF,
                     "stake": self.stake, "balance": round(self.balance, 2), "starting_balance": self.starting_balance,
                     "realized_pnl": round(self.realized_pnl, 2), "total_trades": len(self.history),
                     "day_plan": self.day_guard.state(),

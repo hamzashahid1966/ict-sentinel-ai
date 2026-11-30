@@ -1171,6 +1171,7 @@ svg.es{width:100%;height:100%;overflow:visible}
         </div>
 
         <div id="poly5mDayPlan"></div>
+        <div id="polyLateCard"></div>
         <!-- 5M Scalper Active Trade & Recent Settlements -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <!-- Active 5M Bet Slip -->
@@ -2390,6 +2391,28 @@ function trendEsc(x) { return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<
 // ── Day plan + trade stories (5M and 15M local trend bots) ─────────────
 const storyOpen = new Set();
 function storyToggle(el) { if (el.open) storyOpen.add(el.dataset.k); else storyOpen.delete(el.dataset.k); }
+// Late-favourite experiment (2026-11-30): its own $10 paper bot on the same 5-minute rounds.
+function lateFavCard(L) {
+  if (!L) return '';
+  const r = L.rule || {}, a = L.active_trade, n = L.total_trades || 0;
+  const pnl = L.realized_pnl || 0, wr = n ? Math.round(100 * L.total_won / n) : 0;
+  const rows = (L.history || []).slice(0, 8).map(h => '<span style="display:inline-block;margin:2px 6px 2px 0;padding:1px 6px;border-radius:4px;background:' +
+    (h.status === 'WON' ? 'rgba(34,197,94,.15)' : 'rgba(239,68,68,.15)') + '">' + storyClock(h.round_ts) + ' ' + h.side + ' @' + Math.round(h.entry * 100) + '¢ ' + storyMoney(h.pnl) + '</span>').join('');
+  return '<div style="background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.25);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
+    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center"><span>🧪 <b style="color:#7DD3FC">LATE-FAVOURITE TEST</b> (paper, $' + L.stake + '): with <b>' + r.window_start + '–' + r.window_end + ' s</b> left, buy the side priced <b>' +
+    Math.round((r.fav_min || 0) * 100) + '–' + Math.round((r.fav_max || 0) * 100) + '¢</b>, hold to the result · no day plan</span>' +
+    '<span><button class="btn btn-demo" style="padding:3px 8px;font-size:10px" onclick="lateToggle()">' + (L.is_enabled ? '🟢 Running' : '⏸ Paused') + '</button> ' +
+    '<button class="btn btn-demo" style="padding:3px 8px;font-size:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4)" onclick="flattenReset(\'late\')">⟲ Flatten &amp; Reset</button></span></div>' +
+    '<div>Balance <b style="color:var(--tx1)">$' + (L.balance || 0).toFixed(2) + '</b> · P&amp;L <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + '">' + storyMoney(pnl) + '</b> · ' +
+    n + ' trades · ' + (L.total_won || 0) + 'W ' + (L.total_lost || 0) + 'L' + (n ? ' (' + wr + '%)' : '') +
+    (a ? ' · <b style="color:#FBBF24">open: ' + a.side + ' @' + Math.round(a.entry * 100) + '¢</b>' : '') + '</div>' +
+    (rows ? '<div style="margin-top:4px;font-family:\'JetBrains Mono\',monospace;font-size:10.5px">' + rows + '</div>' : '') + '</div>';
+}
+async function lateToggle() {
+  try { await fetch('/api/polymarket/late/toggle', {method: 'POST'}); } catch (e) {}
+  polyFull = null; loadPolymarketState();
+}
+
 function storyMoney(v) { v = v || 0; return (v >= 0 ? '+' : '-') + '$' + Math.abs(v).toFixed(2); }
 function storyClock(ts) { return new Date(ts * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}); }
 function dayPlanBar(dp) {
@@ -3817,6 +3840,7 @@ function renderPolymarket(d) {
     }
 
     if ($('poly5mDayPlan')) $('poly5mDayPlan').innerHTML = dayPlanBar(s.day_plan);
+    if ($('polyLateCard')) $('polyLateCard').innerHTML = lateFavCard(d.btc_late);
     const rule5 = s.trend_hold_to_close ? TREND5_HOLD : TREND5_RULE;
     // Active trade slip (Supports up to 2 parallel coin trades with staggered condition timer)
     const slip = $('poly5mActiveSlip');
@@ -4475,12 +4499,12 @@ async function poly5mCashout(sym) {
 }
 
 async function flattenReset(bot) {
-  const name = bot === '5m' ? '5-minute' : '15-minute';
+  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : '15-minute';
   if (!confirm('Flatten & reset the ' + name + ' paper bot?\n\nCloses any open paper trade and resets the balance, trade list, day plan and cool-down to a fresh start. It keeps running and trades from the next round.')) return;
   let d = {};
   try { d = await (await fetch('/api/polymarket/' + bot + '/reset-all', {method: 'POST'})).json(); } catch (e) {}
   if (!d.ok) { alert('Not reset: ' + (d.reason || 'no answer from the server')); return; }
-  if (bot === '5m') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
+  if (bot === '5m' || bot === 'late') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
 }
 
 async function polyForceSettle() {
@@ -4503,6 +4527,7 @@ function setPolyBetFilter(filter) {
 }
 
 syncStream();
+if (window.SENTINEL_ONLY === 'pm5m') switchMainTab('poly');   // this server runs only the 5-minute bots
 </script>
 </body>
 </html>"""
@@ -4526,7 +4551,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/", "/index.html"):
-            self._html(HTML)
+            self._html(HTML if server_only_mode() != "pm5m" else
+                       HTML.replace("<head>", "<head><script>window.SENTINEL_ONLY='pm5m';</script>", 1))
         elif self.path == "/healthz":                     # tiny reply for Render's health checks (2 bytes)
             self._send_body(b"ok", "text/plain")
         elif self.path == "/api/state":
@@ -4644,6 +4670,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json(POLY_BOT.btc_scalper.flatten_and_reset())
         elif self.path == "/api/polymarket/15m/reset-all":
             self._json(POLY_BOT.btc_15m.flatten_and_reset())
+        elif self.path == "/api/polymarket/late/toggle":
+            self._json({"ok": True, "is_enabled": POLY_BOT.btc_late.toggle()})
+        elif self.path == "/api/polymarket/late/reset-all":
+            self._json(POLY_BOT.btc_late.flatten_and_reset())
         elif self.path == "/api/polymarket/5m/cashout":
             body = self._read_body()
             sym = body.get("symbol", "")
@@ -4818,6 +4848,26 @@ def arm_engines_on_boot(poly_bot, crypto_bot):
         crypto_bot.start()
 
 
+def server_only_mode() -> str:
+    """SENTINEL_ONLY=pm5m (set on the online server, 2026-11-30): run only the two 5-minute Polymarket paper
+    bots - the 5M trend bot and the late-favourite test - and nothing else (no 15M bot, no crypto bot, no
+    trend scheduler). Empty = everything, as on the Mac."""
+    import os
+    return os.environ.get("SENTINEL_ONLY", "").strip().lower()
+
+
+def arm_5m_paper_bot(poly_bot) -> bool:
+    """In pm5m-only mode keep the 5M trend bot running after every restart - in PAPER mode only. It is never
+    switched on when live (real-money) trading is enabled."""
+    s = poly_bot.btc_scalper
+    live = bool(getattr(getattr(poly_bot, "live_executor", None), "is_live_enabled", False))
+    if s.trading_mode != "PAPER" or live:
+        return False
+    if not s.is_enabled:
+        s.enable()
+    return True
+
+
 def start_live_order_book():
     """Feed the Polymarket 5-minute bot live order-book prices over WebSocket (POLY_LIVE_BOOK=0 turns it
     off). The bot falls back to the REST book by itself whenever the stream is down."""
@@ -4881,10 +4931,18 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     print("  Dual-Engine Intelligence · Live Activity Stream · Automated Auto-Pilot")
     print("=" * 84)
     print("[*] Stream active. Press Ctrl+C in terminal to shutdown.\n")
-    arm_engines_on_boot(poly_bot=POLY_BOT, crypto_bot=CRYPTO_BOT)
-    start_trend_scheduler()
+    only = server_only_mode()
+    if only == "pm5m":
+        print("[*] SENTINEL_ONLY=pm5m: only the 5-minute Polymarket paper bots run here.", flush=True)
+    else:
+        arm_engines_on_boot(poly_bot=POLY_BOT, crypto_bot=CRYPTO_BOT)
+        start_trend_scheduler()
+        POLY_BOT.btc_15m.start()                             # 15-minute paper bot (same rule, $20 a trade)
     start_live_order_book()
-    POLY_BOT.btc_15m.start()                                 # 15-minute paper bot (same rule, $20 a trade)
+    POLY_BOT.btc_late.start()                                # late-favourite 5-minute paper bot (experiment)
+    if only == "pm5m":
+        print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
+              flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

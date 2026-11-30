@@ -71,6 +71,7 @@ class PolymarketController:
         # 15-minute BTC rounds: a separate PAPER bot with the same rule as the local 5-minute bot, $20 a trade.
         # Started by the web server (start_15m_bot), never by imports.
         from .crypto_5m.trend_15m import Trend15mBot
+        from .crypto_5m.late_fav import LateFavBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
                                    # user's choice 2026-11-29 (was hold-to-close): sell everything once it is +40%;
@@ -85,6 +86,9 @@ class PolymarketController:
         _state = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state")
         self.btc_scalper.day_guard.attach(os.path.join(_state, "day_plan_5m.json"))
         self.btc_15m.day_guard.attach(os.path.join(_state, "day_plan_15m.json"))
+        # Experiment (2026-11-30): late-favourite paper bot on the 5-minute rounds, $10, no day plan.
+        self.btc_late = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                   stake=10.0, bankroll=200.0, enabled=True, auto_start=False)
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -461,6 +465,7 @@ class PolymarketController:
             "activity": activity,
             "btc_5m": btc_5m_state,
             "btc_15m": self.btc_15m.get_state(),
+            "btc_late": self.btc_late.get_state(),
             "live_account": self.get_live_account_status()
         }
 
