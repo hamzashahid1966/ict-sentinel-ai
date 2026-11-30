@@ -2412,8 +2412,16 @@ function lateFavCard(L, key) {
     '<div>Balance <b style="color:var(--tx1)">$' + (L.balance || 0).toFixed(2) + '</b> · P&amp;L <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + '">' + storyMoney(pnl) + '</b> · ' +
     n + ' trades · ' + (L.total_won || 0) + 'W ' + (L.total_lost || 0) + 'L' + (n ? ' (' + wr + '%)' : '') +
     (a ? ' · <b style="color:#FBBF24">open: ' + a.side + ' @' + Math.round(a.entry * 100) + '¢</b>' : '') + '</div>' +
+    (L.resume_ts ? '<div style="margin-top:4px;color:#FBBF24">⏳ Paused for US hours · trading starts again in <b class="lateCountdown" data-ts="' + L.resume_ts + '" style="font-family:\'JetBrains Mono\',monospace;color:var(--tx1)">' + lateLeft(L.resume_ts) + '</b> (at ' + storyClock(L.resume_ts) + ' your time, ' + new Date(L.resume_ts * 1000).toISOString().slice(11, 16) + ' UTC)</div>' : '') +
     (rows ? '<div style="margin-top:4px;font-family:\'JetBrains Mono\',monospace;font-size:10.5px">' + rows + '</div>' : '') + '</div>';
 }
+// Countdown to the end of the LATE-F skip hours, ticking every second between dashboard refreshes.
+function lateLeft(ts) {
+  const s = Math.max(0, Math.round(ts - Date.now() / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
+  return s ? h + 'h ' + String(m).padStart(2, '0') + 'm ' + String(x).padStart(2, '0') + 's' : 'now';
+}
+setInterval(() => document.querySelectorAll('.lateCountdown').forEach(el => { el.textContent = lateLeft(+el.dataset.ts); }), 1000);
 async function lateToggle(key) {
   try { await fetch('/api/polymarket/' + (key || 'late') + '/toggle', {method: 'POST'}); } catch (e) {}
   polyFull = null; loadPolymarketState();

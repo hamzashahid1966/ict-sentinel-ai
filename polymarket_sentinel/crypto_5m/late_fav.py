@@ -18,6 +18,7 @@ FILTER   (optional, second paper bot "LATE-F", user's go-ahead 2026-11-30, fixed
 """
 import collections
 import math
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
@@ -71,11 +72,21 @@ class LateFavBot(Trend15mBot):
         return math.sqrt(sum(x * x for x in d) / len(d))
 
     def tick(self, now: Optional[float] = None):
-        import time as _t
-        now = _t.time() if now is None else now
+        now = time.time() if now is None else now
         if self.max_speed is not None:
             self._sample(now)
         super().tick(now)
+
+    def resume_ts(self, now: float) -> Optional[int]:
+        """While the US-hours skip is on: when trading starts again (Unix seconds, UTC); else None."""
+        if not self.skip_hours:
+            return None
+        a, b = self.skip_hours
+        day = int(now) // 86400 * 86400
+        h = (int(now) - day) // 3600
+        if not a <= h < b:
+            return None
+        return day + b * 3600                                # b = 24 is the next 00:00 UTC
 
     def _filter_skip(self, r: int, now: float) -> Optional[str]:
         """Why the filter skips this round (None = trade it)."""
@@ -152,6 +163,7 @@ class LateFavBot(Trend15mBot):
                       "window_end": self.window_end, "hold_to_close": True,
                       "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed}
         st["tag"] = self.TAG
+        st["resume_ts"] = self.resume_ts(time.time())
         st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(
             self.btc_speed(self.last_tick or 0))
         st["history"] = st["history"][:15]

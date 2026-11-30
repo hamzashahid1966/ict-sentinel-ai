@@ -154,6 +154,12 @@ class TestLateFavFilter(unittest.TestCase):
         b.tick(AM + 185)                                   # just restarted: under 100 s of prices
         self.assertIsNone(b.active)
 
+    def test_resume_time_for_the_countdown(self):
+        b = LateFavBot(FakeAnalyzer(), auto_start=False, skip_hours=(12, 24))
+        self.assertEqual(b.resume_ts(PM + 185), AM - 3 * 3600 + 86400)      # 14:00 UTC -> next 00:00 UTC
+        self.assertIsNone(b.resume_ts(AM + 185))                            # 03:00 UTC: trading, no countdown
+        self.assertIsNone(bot(FakeAnalyzer()).resume_ts(PM))                # no hours filter: never
+
     def test_unfiltered_bot_unchanged(self):
         st = bot(FakeAnalyzer()).get_state()
         self.assertIsNone(st["rule"]["skip_hours"])
