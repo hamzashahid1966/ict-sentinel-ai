@@ -94,6 +94,11 @@ class PolymarketController:
         self.btc_late_f = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                      stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                      skip_hours=(12, 24), max_speed=5.0, tag="LATE-F", log_cat="5M_LATE_F")
+        # Same rule with a stop loss (2026-12-01): sell when our side's bid falls to 20c. No filter, so the
+        # stop is the only difference from btc_late.
+        self.btc_late_sl = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                      stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                      stop_bid=0.20, tag="LATE-SL", log_cat="5M_LATE_SL")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -472,6 +477,7 @@ class PolymarketController:
             "btc_15m": self.btc_15m.get_state(),
             "btc_late": self.btc_late.get_state(),
             "btc_late_f": self.btc_late_f.get_state(),
+            "btc_late_sl": self.btc_late_sl.get_state(),
             "live_account": self.get_live_account_status()
         }
 

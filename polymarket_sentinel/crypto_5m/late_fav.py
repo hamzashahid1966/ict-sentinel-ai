@@ -15,6 +15,12 @@ FILTER   (optional, second paper bot "LATE-F", user's go-ahead 2026-11-30, fixed
          max_speed=5.0: skip when BTC moved >= $5 a second (RMS of 1-second moves over the last 5 minutes);
          at $5-7/s the rule won only 50% (10 trades). Both found after looking at the results, so the
          filtered bot runs beside the unfiltered one on the same rounds to see if it really helps.
+STOP     (optional, third paper bot "LATE-SL", user's go-ahead 2026-12-01, fixed before testing)
+         stop_bid=0.20: sell all at the bid as soon as our side's best bid is 20c or less; otherwise hold.
+         On 308 recorded trades (Nov 28 - Dec 1, research/pm5m_late_stoploss_test.py) it made +$83 vs +$53
+         holding: stops sold at ~16c while only 12% of those trades came back to win. A 50c stop lost -$95
+         (winners dip too). It helped only in 12-24 UTC, and 20c was picked after looking, so LATE-SL runs
+         unfiltered beside LATE on the same rounds; the stop is the only difference.
 """
 import collections
 import math
@@ -34,8 +40,10 @@ class LateFavBot(Trend15mBot):
     def __init__(self, analyzer, activity_callback=None, *, stake: float = 10.0, bankroll: float = 200.0,
                  fav_min: float = 0.60, fav_max: float = 0.80, window_start: int = 120, window_end: int = 90,
                  enabled: bool = True, auto_start: bool = True, skip_hours: Optional[Tuple[int, int]] = None,
-                 max_speed: Optional[float] = None, tag: str = "LATE", log_cat: str = "5M_LATE"):
+                 max_speed: Optional[float] = None, stop_bid: Optional[float] = None, tag: str = "LATE",
+                 log_cat: str = "5M_LATE"):
         self.TAG, self.LOG_CAT = tag, log_cat
+        self.stop_bid = stop_bid
         self.skip_hours, self.max_speed = skip_hours, max_speed
         self._ticks = collections.deque(maxlen=400)           # (time, BTC price), about one a second
         super().__init__(analyzer, activity_callback, stake=stake, bankroll=bankroll, min_price=fav_min,
@@ -157,11 +165,33 @@ class LateFavBot(Trend15mBot):
         self._log(f"{self.TAG}: BUY {side} @ {px * 100:.0f}c (${self.stake:g})",
                   f"{left} s left; {shares:.2f} shares, fee ${commission:.3f}. Held to the result.", "accent")
 
+    def _manage(self, now: float):
+        t = self.active
+        if self.stop_bid is not None and now < t["round_ts"] + self.ROUND_S:
+            m = self._market(t["round_ts"])
+            if m.get("found") and m.get("price_source") == "clob":
+                try:
+                    bid = float(m["bid_up"] if t["side"] == "UP" else m["bid_down"])
+                except (KeyError, TypeError, ValueError):
+                    bid = 0.0
+                if 0 < bid <= self.stop_bid:
+                    t["last_bid"] = bid
+                    left = int(t["round_ts"] + self.ROUND_S - now)
+                    pnl = self._sell(t["shares"], bid, f"stop loss: bid fell to {bid * 100:.0f}c with {left} s left "
+                                                       f"(stop {self.stop_bid * 100:.0f}c)")
+                    self._log(f"{self.TAG}: STOP LOSS {t['side']} @ {bid * 100:.0f}c ({pnl:+.2f}$)",
+                              f"Our side's bid fell to {bid * 100:.0f}c with {left} s left; sold instead of holding.",
+                              "warning")
+                    self._close("stop loss", bid)
+                    return
+        super()._manage(now)
+
     def get_state(self) -> Dict[str, Any]:
         st = super().get_state()
         st["rule"] = {"fav_min": self.min_price, "fav_max": self.max_price, "window_start": self.window_start,
                       "window_end": self.window_end, "hold_to_close": True,
-                      "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed}
+                      "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed,
+                      "stop_bid": self.stop_bid}
         st["tag"] = self.TAG
         st["resume_ts"] = self.resume_ts(time.time())
         st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(

@@ -1173,6 +1173,7 @@ svg.es{width:100%;height:100%;overflow:visible}
         <div id="poly5mDayPlan"></div>
         <div id="polyLateCard"></div>
         <div id="polyLateFCard"></div>
+        <div id="polyLateSLCard"></div>
         <!-- 5M Scalper Active Trade & Recent Settlements -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <!-- Active 5M Bet Slip -->
@@ -2405,8 +2406,8 @@ function lateFavCard(L, key) {
   const rows = (L.history || []).slice(0, 8).map(h => '<span style="display:inline-block;margin:2px 6px 2px 0;padding:1px 6px;border-radius:4px;background:' +
     (h.status === 'WON' ? 'rgba(34,197,94,.15)' : 'rgba(239,68,68,.15)') + '">' + storyClock(h.round_ts) + ' ' + h.side + ' @' + Math.round(h.entry * 100) + '¢ ' + storyMoney(h.pnl) + '</span>').join('');
   return '<div style="background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.25);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
-    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center"><span>🧪 <b style="color:#7DD3FC">LATE-FAVOURITE TEST' + (key === 'latef' ? ' + FILTER' : '') + '</b> (paper, $' + L.stake + '): with <b>' + r.window_start + '–' + r.window_end + ' s</b> left, buy the side priced <b>' +
-    Math.round((r.fav_min || 0) * 100) + '–' + Math.round((r.fav_max || 0) * 100) + '¢</b>, hold to the result · no day plan' + filt(r) + '</span>' +
+    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center"><span>🧪 <b style="color:#7DD3FC">LATE-FAVOURITE TEST' + (key === 'latef' ? ' + FILTER' : key === 'latesl' ? ' + STOP LOSS' : '') + '</b> (paper, $' + L.stake + '): with <b>' + r.window_start + '–' + r.window_end + ' s</b> left, buy the side priced <b>' +
+    Math.round((r.fav_min || 0) * 100) + '–' + Math.round((r.fav_max || 0) * 100) + '¢</b>, ' + (r.stop_bid ? 'sell if its bid falls to <b style="color:#FBBF24">' + Math.round(r.stop_bid * 100) + '¢</b> (stop loss), else hold to the result' : 'hold to the result') + ' · no day plan' + filt(r) + '</span>' +
     '<span><button class="btn btn-demo" style="padding:3px 8px;font-size:10px" onclick="lateToggle(\'' + key + '\')">' + (L.is_enabled ? '🟢 Running' : '⏸ Paused') + '</button> ' +
     '<button class="btn btn-demo" style="padding:3px 8px;font-size:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4)" onclick="flattenReset(\'' + key + '\')">⟲ Flatten &amp; Reset</button></span></div>' +
     '<div>Balance <b style="color:var(--tx1)">$' + (L.balance || 0).toFixed(2) + '</b> · P&amp;L <b style="color:' + (pnl >= 0 ? 'var(--gr)' : 'var(--rd)') + '">' + storyMoney(pnl) + '</b> · ' +
@@ -3856,6 +3857,7 @@ function renderPolymarket(d) {
     if ($('poly5mDayPlan')) $('poly5mDayPlan').innerHTML = dayPlanBar(s.day_plan);
     if ($('polyLateCard')) $('polyLateCard').innerHTML = lateFavCard(d.btc_late, 'late');
     if ($('polyLateFCard')) $('polyLateFCard').innerHTML = lateFavCard(d.btc_late_f, 'latef');
+    if ($('polyLateSLCard')) $('polyLateSLCard').innerHTML = lateFavCard(d.btc_late_sl, 'latesl');
     const rule5 = s.trend_hold_to_close ? TREND5_HOLD : TREND5_RULE;
     // Active trade slip (Supports up to 2 parallel coin trades with staggered condition timer)
     const slip = $('poly5mActiveSlip');
@@ -4514,12 +4516,12 @@ async function poly5mCashout(sym) {
 }
 
 async function flattenReset(bot) {
-  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : '15-minute';
+  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : bot === 'latesl' ? 'late-favourite + stop loss test' : '15-minute';
   if (!confirm('Flatten & reset the ' + name + ' paper bot?\n\nCloses any open paper trade and resets the balance, trade list, day plan and cool-down to a fresh start. It keeps running and trades from the next round.')) return;
   let d = {};
   try { d = await (await fetch('/api/polymarket/' + bot + '/reset-all', {method: 'POST'})).json(); } catch (e) {}
   if (!d.ok) { alert('Not reset: ' + (d.reason || 'no answer from the server')); return; }
-  if (bot === '5m' || bot === 'late' || bot === 'latef') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
+  if (bot === '5m' || bot === 'late' || bot === 'latef' || bot === 'latesl') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
 }
 
 async function polyForceSettle() {
@@ -4693,6 +4695,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "is_enabled": POLY_BOT.btc_late_f.toggle()})
         elif self.path == "/api/polymarket/latef/reset-all":
             self._json(POLY_BOT.btc_late_f.flatten_and_reset())
+        elif self.path == "/api/polymarket/latesl/toggle":
+            self._json({"ok": True, "is_enabled": POLY_BOT.btc_late_sl.toggle()})
+        elif self.path == "/api/polymarket/latesl/reset-all":
+            self._json(POLY_BOT.btc_late_sl.flatten_and_reset())
         elif self.path == "/api/polymarket/5m/cashout":
             body = self._read_body()
             sym = body.get("symbol", "")
@@ -4994,6 +5000,7 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     start_keep_awake()                                       # Render only: keeps the free server from sleeping
     POLY_BOT.btc_late.start()                                # late-favourite 5-minute paper bot (experiment)
     POLY_BOT.btc_late_f.start()                              # same, with the US-hours / BTC-speed filter
+    POLY_BOT.btc_late_sl.start()                             # same, with a 20c stop loss
     if only == "pm5m":
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
               flush=True)

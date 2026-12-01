@@ -167,5 +167,56 @@ class TestLateFavFilter(unittest.TestCase):
         self.assertEqual(st["tag"], "LATE")
 
 
+class TestLateFavStop(unittest.TestCase):
+    def sl(self, an):
+        return LateFavBot(an, auto_start=False, stop_bid=0.20, tag="LATE-SL")
+
+    def test_stop_sells_when_the_bid_falls_to_20c(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = self.sl(an)
+        b.tick(R + 185)                                       # buy UP at 72c
+        shares = 10 / 0.72
+        an.set(R, 0.30, 0.72, 0.21, 0.70)
+        b.tick(R + 230)                                       # bid 21c: still held
+        self.assertIsNotNone(b.active)
+        an.set(R, 0.22, 0.80, 0.20, 0.78)
+        b.tick(R + 240)                                       # bid 20c: stopped out
+        self.assertIsNone(b.active)
+        h = b.history[0]
+        self.assertEqual((h["status"], h["result"], h["sold_early"]), ("LOST", "stop loss", True))
+        expect = shares * 0.20 - fee(shares, 0.20) - 10 - fee(shares, 0.72)
+        self.assertAlmostEqual(h["pnl"], round(expect, 2), places=2)
+        self.assertAlmostEqual(b.balance, 200 + expect)
+        an.set(R, 0.99, 0.02, 0.98, 0.01, winner="UP")       # it came back: no second trade in this round
+        b.tick(R + 250)
+        b.tick(R + 301)
+        self.assertEqual(len(b.history), 1)
+        self.assertIsNone(b.active)
+
+    def test_no_stop_holds_the_same_dip(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = bot(an)
+        b.tick(R + 185)
+        an.set(R, 0.22, 0.80, 0.20, 0.78)
+        b.tick(R + 240)
+        self.assertIsNotNone(b.active)
+        an.set(R, 1.0, 0.0, 0.99, 0.0, winner="UP")
+        b.tick(R + 301)
+        self.assertEqual(b.history[0]["status"], "WON")
+
+    def test_zero_bid_is_not_a_stop(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = self.sl(an)
+        b.tick(R + 185)
+        an.set(R, 0.50, 0.55, 0.0, 0.50)                     # empty bid side: no sell for nothing
+        b.tick(R + 240)
+        self.assertIsNotNone(b.active)
+        self.assertEqual(b.get_state()["rule"]["stop_bid"], 0.20)
+        self.assertIsNone(bot(FakeAnalyzer()).get_state()["rule"]["stop_bid"])
+
+
 if __name__ == "__main__":
     unittest.main()
