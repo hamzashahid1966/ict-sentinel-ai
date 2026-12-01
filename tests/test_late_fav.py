@@ -207,6 +207,23 @@ class TestLateFavStop(unittest.TestCase):
         self.assertIsNone(b.active)
         self.assertEqual(b.history[0]["result"], "stop loss")
 
+    def test_filter_and_stop_together(self):
+        an = FakeAnalyzer()
+        an.set(AM, 0.72, 0.29, 0.71, 0.28)
+        an.feed = FakeFeed()
+        b = LateFavBot(an, auto_start=False, skip_hours=(12, 24), max_speed=5.0, stop_bid=0.20, tag="LATE-F-SL")
+        for i in range(300):                                  # calm BTC before the 03:00 UTC round
+            an.feed.px += 2.0 if i % 2 else -2.0
+            b.tick(AM - 120 + i)
+        b.tick(AM + 185)                                      # filter lets it trade
+        self.assertEqual(b.active["side"], "UP")
+        an.set(AM, 0.22, 0.80, 0.19, 0.78)
+        b.tick(AM + 240)                                      # stop hits
+        self.assertEqual(b.history[0]["result"], "stop loss")
+        an.set(PM, 0.72, 0.29, 0.71, 0.28)
+        b.tick(PM + 185)                                      # US hours: still skipped
+        self.assertIsNone(b.active)
+
     def test_no_stop_holds_the_same_dip(self):
         an = FakeAnalyzer()
         an.set(R, 0.72, 0.29, 0.71, 0.28)
