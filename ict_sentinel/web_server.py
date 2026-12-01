@@ -3792,11 +3792,11 @@ function renderPolymarket(d) {
             <!-- DUAL PRICE: Live Spot vs Polymarket TWAP Oracle -->
             <div style="background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.05);border-radius:6px;padding:7px 9px;display:flex;flex-direction:column;gap:4px">
               <div style="display:flex;justify-content:space-between;align-items:center">
-                <span style="font-size:10px;color:var(--tx3)">Live Binance Spot:</span>
+                <span style="font-size:10px;color:var(--tx3)">${c.oracle_source === 'chainlink' ? 'Live Chainlink Spot (Polymarket)' : c.oracle_source === 'pyth' ? 'Live Pyth Spot (Polymarket)' : 'Live Exchange Spot (Binance/Coinbase)'}:</span>
                 <span style="font-size:12px;font-weight:800;color:#F8FAFC;font-family:'JetBrains Mono',monospace">$${spotPx.toLocaleString('en-US', {minimumFractionDigits: decDigits, maximumFractionDigits: decDigits})}</span>
               </div>
               <div style="display:flex;justify-content:space-between;align-items:center">
-                <span style="font-size:10px;color:var(--tx3)">Polymarket Chainlink TWAP:</span>
+                <span style="font-size:10px;color:var(--tx3)">${c.oracle_source === 'chainlink' || c.oracle_source === 'pyth' ? 'Chainlink 60s TWAP:' : '60s Average (our feed):'}</span>
                 <span style="font-size:12px;font-weight:800;color:#38BDF8;font-family:'JetBrains Mono',monospace">$${twapPx.toLocaleString('en-US', {minimumFractionDigits: decDigits, maximumFractionDigits: decDigits})}</span>
               </div>
               <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px dashed rgba(255,255,255,.08);padding-top:3px;margin-top:2px">
@@ -3814,7 +3814,7 @@ function renderPolymarket(d) {
               <div>
                 <div style="font-size:9px;color:var(--tx3)">${c.official_strike ? 'Price to beat (Polymarket)' : 'Locked Strike (P₀, our guess)'}</div>
                 <div style="font-size:12px;font-weight:800;color:var(--tx1);font-family:'JetBrains Mono',monospace">$${(c.official_strike || c.strike_price || 0).toLocaleString('en-US', {minimumFractionDigits: decDigits})}</div>
-                ${c.official_strike && c.strike_price ? `<div style="font-size:9px;color:var(--tx3)" title="Our price feed (Binance or Coinbase) is not Chainlink and sits a little away from Polymarket's line, so Delta is BTC's move since the open measured on our feed">our feed at open $${c.strike_price.toLocaleString('en-US', {minimumFractionDigits: decDigits})} (${c.strike_price >= c.official_strike ? '+' : '−'}$${Math.abs(c.strike_price - c.official_strike).toFixed(decDigits)} vs Polymarket${c.strike_source === 'open' ? '' : ', ' + (c.strike_source === 'polymarket+gap' ? 'estimated' : 'late guess')})</div>` : ''}
+                ${c.official_strike && c.strike_price && Math.abs(c.strike_price - c.official_strike) > 0.005 ? `<div style="font-size:9px;color:var(--tx3)" title="Our price feed (Binance or Coinbase) is not Chainlink and sits a little away from Polymarket's line, so Delta is BTC's move since the open measured on our feed">our feed at open $${c.strike_price.toLocaleString('en-US', {minimumFractionDigits: decDigits})} (${c.strike_price >= c.official_strike ? '+' : '−'}$${Math.abs(c.strike_price - c.official_strike).toFixed(decDigits)} vs Polymarket${c.strike_source === 'open' ? '' : ', ' + (c.strike_source === 'polymarket+gap' ? 'estimated' : 'late guess')})</div>` : ''}
               </div>
               <div style="text-align:right">
                 <div style="font-size:9px;color:var(--tx3)">Delta vs Strike</div>
@@ -4474,6 +4474,7 @@ async function setPolyTradingMode(isLive) {
     body: JSON.stringify({ live_enabled: isLive, mode: isLive ? 'LIVE' : 'PAPER' })
   });
   const d = await res.json();
+  if (d && d.ok === false && d.reason) alert('⚠️ ' + d.reason);
   loadPolymarketState();
 }
 
@@ -4598,6 +4599,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(POLY_BOT.btc_15m.get_state())
         elif self.path == "/api/polymarket/live/status":
             self._json(POLY_BOT.get_live_account_status())
+        elif self.path == "/api/polymarket/geoblock":
+            self._json(POLY_BOT.live_executor.check_geoblock())
         elif self.path.startswith("/api/polymarket/crypto/timeline"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -4758,7 +4761,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_body()
             is_live = bool(body.get("live_enabled", False)) or (str(body.get("mode", "")).upper() == "LIVE")
             status = POLY_BOT.set_live_mode(is_live)
-            self._json({"ok": True, "status": status})
+            if status.get("ok") is False:
+                self._json({"ok": False, "reason": status.get("reason"), "status": status})
+            else:
+                self._json({"ok": True, "status": status})
         elif self.path == "/api/crypto/start":
             CRYPTO_BOT.start(); self._json({"ok": True})
         elif self.path == "/api/crypto/stop":

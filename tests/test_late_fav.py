@@ -282,6 +282,18 @@ class TestLateFavCoin(unittest.TestCase):
         self.assertEqual(b.history[0]["result"], "stop loss")
         self.assertEqual(an.asked, {"ETH"})
 
+    def test_eth_pays_the_eth_fee_rate(self):
+        an = CoinAnalyzer("ETH")
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = LateFavBot(an, auto_start=False, coin="ETH", tag="ETH-LATE")
+        b.tick(R + 185)
+        shares = 10 / 0.72
+        self.assertAlmostEqual(b.active["commission"], shares * 0.01 * 0.72 * 0.28)
+        self.assertAlmostEqual(b.balance, 200 - 10 - shares * 0.01 * 0.72 * 0.28)
+        an.set(R, 0.22, 0.80, 0.20, 0.78)
+        self.assertEqual((b.FEE_RATE, bot(FakeAnalyzer()).FEE_RATE), (0.01, 0.05))
+        self.assertEqual(b.get_state()["fee_rate"], 0.01)
+
     def test_btc_bot_still_asks_for_btc(self):
         an = CoinAnalyzer("ETH")
         an.set(R, 0.72, 0.29, 0.71, 0.28)

@@ -7,4 +7,5 @@ pytz>=2023.3
 
 python-dotenv>=1.0.0
 py-clob-client>=0.20.0
+py-clob-client-v2>=1.2.2
 websockets>=12.0

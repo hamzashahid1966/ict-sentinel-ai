@@ -8,9 +8,11 @@ Provides:
 4. Gasless limit/market order placement on Polymarket CLOB.
 """
 
+import json
 import math
 import os
 import time
+import urllib.request
 import logging
 from typing import Dict, Any, Optional
 from dotenv import load_dotenv
@@ -162,6 +164,8 @@ class PolymarketLiveExecutor:
 
         self.private_key = private_key.strip()
         self.funder_address = funder_address.strip() if funder_address else None
+        if live_enabled and self.check_geoblock().get("blocked"):
+            live_enabled = False                              # Polymarket would reject the orders from here
         self.is_live_enabled = bool(live_enabled)
 
         if sig_type is None:
@@ -186,8 +190,38 @@ class PolymarketLiveExecutor:
             "message": "Polymarket credentials verified and saved successfully."
         }
 
+    GEOBLOCK_URL = "https://polymarket.com/api/geoblock"
+
+    def check_geoblock(self, max_age: float = 600.0) -> Dict[str, Any]:
+        """Polymarket's own answer to "may this machine place orders?" (it rejects new orders from the US, UK,
+        Germany, France, Singapore and other listed places; docs: api-reference/geoblock). Cached for 10 minutes;
+        a failed check is cached for 1 minute and reports blocked=None (unknown). The IP address is not kept."""
+        now = time.time()
+        hit = getattr(self, "_geoblock", None)
+        if hit and now - hit["checked_at"] < (max_age if hit.get("ok") else 60.0):
+            return dict(hit)
+        try:
+            req = urllib.request.Request(self.GEOBLOCK_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                d = json.loads(r.read())
+            res = {"ok": True, "blocked": bool(d.get("blocked")), "country": d.get("country"), "region": d.get("region"),
+                   "checked_at": now}
+        except Exception as e:
+            res = {"ok": False, "blocked": None, "reason": f"could not check: {type(e).__name__}", "checked_at": now}
+        self._geoblock = res
+        return dict(res)
+
     def set_live_mode(self, enabled: bool) -> Dict[str, Any]:
-        """Toggles live real trading vs paper simulation mode."""
+        """Toggles live real trading vs paper simulation mode. Refuses to switch ON where Polymarket blocks orders."""
+        if enabled:
+            g = self.check_geoblock()
+            if g.get("blocked"):
+                st = self.get_account_status()
+                where = "-".join(x for x in (g.get("country"), g.get("region")) if x)
+                st.update({"ok": False, "geoblock": g,
+                           "reason": f"Polymarket blocks new orders from this server's location ({where}). "
+                                     f"Live mode stays OFF; run live trading from an allowed location."})
+                return st
         self.is_live_enabled = bool(enabled)
         self._save_to_env({
             "POLYMARKET_LIVE_ENABLED": "true" if self.is_live_enabled else "false"

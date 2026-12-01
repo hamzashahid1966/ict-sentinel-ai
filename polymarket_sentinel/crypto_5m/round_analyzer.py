@@ -120,15 +120,41 @@ class MultiCryptoRoundAnalyzer:
                     self._live_ptb.pop(k, None)
         return px
 
-    def lock_strike(self, coin: str, round_ts: int, official: Optional[float], fallback_px: float) -> float:
+    def strike_key(self, coin: str, round_ts: int, series: str = "binance") -> str:
+        """Strikes are kept per price series: an exchange-series strike must never meet an oracle price."""
+        base = f"{coin.upper()}_{round_ts}"
+        return base if series not in ("chainlink", "pyth") else f"{base}_{series}"
+
+    def lock_strike(self, coin: str, round_ts: int, official: Optional[float], fallback_px: float,
+                    series: str = "binance") -> float:
         """Strike in OUR feed's price series, so 'delta' (feed price now minus strike) is BTC's move since the open,
         which is what Polymarket settles on. Our feed (Binance USDT, or Coinbase USD online) is not Chainlink and sits
         tens of dollars away from Polymarket's line, so comparing it with that line directly is wrong (on Dec 1
         10:45 UTC the old first-sight guess was $61,271 vs Polymarket's $61,200.88-61,222.78, and showed DOWN 94% on
         a round UP won). Order: (1) our price at the exact open second; (2) Polymarket's line plus our feed's gap
-        measured at a recent open; (3) the old first-sight 60 s average. A worse source is replaced by a better one."""
+        measured at a recent open; (3) the old first-sight 60 s average. A worse source is replaced by a better one.
+        When the oracle series is live (PolyBolt Chainlink, or Pyth), the strike is Polymarket's own line (Chainlink
+        matched it to the cent on Dec 1), else the oracle price at the open second."""
+        rank = {"guess": 0, "polymarket+gap": 1, "oracle-open": 2, "open": 2, "polymarket": 3}
+        if series in ("chainlink", "pyth"):
+            key = self.strike_key(coin, round_ts, series)
+            px, src = (official, "polymarket") if official else (None, None)
+            if not px:
+                try:
+                    px = self.feed.get_oracle_price_at(coin, round_ts)
+                except Exception:
+                    px = None
+                if not isinstance(px, (int, float)) or isinstance(px, bool) or px <= 0:
+                    px = None
+                src = "oracle-open" if px else None
+            if not px:
+                px, src = float(fallback_px), "guess"
+            with self.lock:
+                if key not in self._strike_prices or rank[src] > rank.get(self._strike_sources.get(key, "guess"), 0):
+                    self._strike_prices[key] = float(px)
+                    self._strike_sources[key] = src
+                return self._strike_prices[key]
         key = f"{coin.upper()}_{round_ts}"
-        rank = {"guess": 0, "polymarket+gap": 1, "open": 2}
         px, src = None, None
         try:
             px = self.feed.get_price_at(coin, round_ts)
@@ -326,8 +352,9 @@ class MultiCryptoRoundAnalyzer:
         # must come from a real print: a cold feed still holds the hard-coded fallback
         # price, and locking it produced four-figure phantom deltas in production.
         official_strike = poly_data.get("price_to_beat") or self.fetch_live_price_to_beat(coin, round_ts)
-        # Polymarket's line alone is not enough: the strike must be in our feed's series (see lock_strike).
-        if not feed_warm and f"{coin.upper()}_{round_ts}" not in self._strike_prices:
+        # Polymarket's line alone is not enough: the strike must be in the series we compare it with (see lock_strike).
+        series = str(oracle.get("source", "binance"))
+        if series not in ("chainlink", "pyth") and not feed_warm and f"{coin.upper()}_{round_ts}" not in self._strike_prices:
             return Btc5mRound(
                 round_id=round_id, slug=poly_data["slug"], title=poly_data["title"],
                 strike_price=0.0, current_btc_price=twap_px, price_delta=0.0,
@@ -342,8 +369,8 @@ class MultiCryptoRoundAnalyzer:
                 bid_up=float(poly_data.get("bid_up") or 0.0), bid_down=float(poly_data.get("bid_down") or 0.0),
                 price_source=str(poly_data.get("price_source", "gamma")),
             )
-        strike_px = self.lock_strike(coin, round_ts, official_strike, twap_px)
-        strike_source = self._strike_sources.get(f"{coin.upper()}_{round_ts}", "guess")
+        strike_px = self.lock_strike(coin, round_ts, official_strike, twap_px, series=series)
+        strike_source = self._strike_sources.get(self.strike_key(coin, round_ts, series), "guess")
 
         # If live Gamma API event is not found:
         # Reflect live market maker pricing consensus (as seen on Polymarket CLOB order book)

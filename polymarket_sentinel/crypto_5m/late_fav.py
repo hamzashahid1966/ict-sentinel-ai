@@ -26,6 +26,8 @@ COIN     (optional, "ETH-LATE", user's go-ahead 2026-12-01) coin="ETH": the same
          at ~71c) vs BTC +$53, SOL +$14, XRP -$76. ETH moves with BTC, so this is not fully separate proof:
          the paper bot checks it on new rounds. Plain rule (no filter, no stop) so it compares with LATE.
          "ETH-LATE-SL" adds the 20c stop (on those days ETH +$92 with it vs +$75 holding) beside ETH-LATE.
+         FEE (2026-12-01): ETH 5m rounds charge taker rate 0.01, not BTC's 0.05 (Polymarket's fee table and every
+         recorded round's feeSchedule). With the real fee the same days give ETH +$111 holding, +$135 with the stop.
 """
 import collections
 import math
@@ -49,6 +51,7 @@ class LateFavBot(Trend15mBot):
                  log_cat: str = "5M_LATE", coin: str = "BTC"):
         self.TAG, self.LOG_CAT = tag, log_cat
         self.coin = coin.upper()
+        self.FEE_RATE = 0.05 if self.coin == "BTC" else 0.01   # Polymarket: BTC 5m 0.05, ETH/SOL/XRP 5m 0.01
         self.stop_bid = stop_bid
         self.skip_hours, self.max_speed = skip_hours, max_speed
         self._ticks = collections.deque(maxlen=400)           # (time, BTC price), about one a second
@@ -161,7 +164,7 @@ class LateFavBot(Trend15mBot):
         if len(self.decided_rounds) > 50:
             self.decided_rounds.discard(min(self.decided_rounds))
         shares = self.stake / px
-        commission = fee(shares, px)
+        commission = fee(shares, px, self.FEE_RATE)
         if self.stake + commission > self.balance:
             self._log(f"{self.TAG}: not enough paper balance", f"Need ${self.stake + commission:.2f}, have ${self.balance:.2f}.",
                       "warning")
@@ -210,12 +213,17 @@ class LateFavBot(Trend15mBot):
                       "stop_bid": self.stop_bid}
         st["tag"] = self.TAG
         st["coin"] = self.coin
+        st["fee_rate"] = self.FEE_RATE
         if self.coin != "BTC":                               # the base state shows the BTC price
             st["spot"], st["spot_source"] = None, None
             try:
-                st["spot"], st["spot_source"] = float(self.analyzer.feed.get_price(self.coin)), "binance"
+                o = self.analyzer.feed.get_oracle_analysis(self.coin)   # Chainlink when PolyBolt is live
+                st["spot"], st["spot_source"] = float(o["spot"]), o.get("source")
             except Exception:
-                pass
+                try:
+                    st["spot"], st["spot_source"] = float(self.analyzer.feed.get_price(self.coin)), "binance"
+                except Exception:
+                    pass
         st["resume_ts"] = self.resume_ts(time.time())
         st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(
             self.btc_speed(self.last_tick or 0))

@@ -196,13 +196,15 @@ class PolymarketController:
     def get_live_account_status(self) -> Dict[str, Any]:
         acc = self.live_executor.get_account_status()
         acc["trading_mode"] = self.btc_scalper.trading_mode
+        acc["geoblock"] = self.live_executor.check_geoblock()      # may this server place orders at all?
         return acc
 
     def set_live_mode(self, enabled: bool) -> Dict[str, Any]:
         """Switches execution mode between LIVE real-money and PAPER simulation."""
         with self.lock:
             status = self.live_executor.set_live_mode(enabled)
-            self.btc_scalper.set_trading_mode("LIVE" if enabled else "PAPER")
+            # Follow what the executor actually did: it refuses LIVE where Polymarket blocks orders.
+            self.btc_scalper.set_trading_mode("LIVE" if self.live_executor.is_live_enabled else "PAPER")
             status["trading_mode"] = self.btc_scalper.trading_mode
             return status
 
@@ -217,7 +219,7 @@ class PolymarketController:
         with self.lock:
             res = self.live_executor.update_credentials(private_key, funder_address, sig_type, live_enabled)
             if res.get("ok"):
-                self.btc_scalper.set_trading_mode("LIVE" if live_enabled else "PAPER")
+                self.btc_scalper.set_trading_mode("LIVE" if self.live_executor.is_live_enabled else "PAPER")
             return res
 
     def test_live_credentials(

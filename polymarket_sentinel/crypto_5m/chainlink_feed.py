@@ -22,6 +22,15 @@ Polymarket has announced this endpoint will be retired in favour of PolyBolt
 (wss://ws-live-v2.polymarket.com/ws), which requires CLOB API credentials plus
 a Chainlink API key. When that happens this feed goes cold and the analyzer
 falls back to the exchange tape with the strike guard still in force.
+
+UPDATE 2026-12-01: RTDS went silent after Polymarket required an explicit price
+provider (Nov 30, 2026). The feed now uses PolyBolt (wss://ws-live-v2.polymarket.com/ws)
+with CLOB API credentials derived from the wallet key in the environment
+(POLYMARKET_PRIVATE_KEY; authentication only, no orders). On Dec 1 the Chainlink BTC
+price from PolyBolt matched Polymarket's price to beat to the cent at a round open,
+with no Chainlink key; if Polymarket starts requiring one (chainlink_key_required),
+that coin falls back to Pyth (~$1 off), and a refused TWAP channel is replaced by our
+own 60 s average of the spot points. With no wallet key, the old RTDS loop runs.
 """
 
 import json
@@ -37,6 +46,63 @@ TOPIC_TWAP = "crypto_prices_twap_sixty"
 DEFAULT_COINS = ("BTC", "ETH", "SOL", "XRP")
 SYMBOL_MAP = {"btc/usd": "BTC", "eth/usd": "ETH", "sol/usd": "SOL", "xrp/usd": "XRP"}
 HISTORY_SECONDS = 300.0
+POLYBOLT_URL = "wss://ws-live-v2.polymarket.com/ws"
+POLYBOLT_SYMBOL = {"BTC": "btcusd", "ETH": "ethusd", "SOL": "solusd", "XRP": "xrpusd"}
+POLYBOLT_COIN = {v: k for k, v in POLYBOLT_SYMBOL.items()}
+TWAP_WINDOW = 60.0
+
+
+def polybolt_creds_from_env():
+    """CLOB API credentials (apiKey, secret, passphrase) derived from POLYMARKET_PRIVATE_KEY.
+    Deriving only signs an authentication message: it places no order and moves no money.
+    Returns None when no wallet key is configured. Never log the result."""
+    import os
+    key = (os.environ.get("POLYMARKET_PRIVATE_KEY") or "").strip()
+    if not key:
+        return None
+    if not key.startswith("0x"):
+        key = "0x" + key
+    try:
+        from py_clob_client.client import ClobClient
+    except ImportError:
+        from py_clob_client_v2 import ClobClient
+    funder = (os.environ.get("POLYMARKET_FUNDER_ADDRESS") or "").strip() or None
+    st = (os.environ.get("POLYMARKET_SIGNATURE_TYPE") or "").strip()
+    sig = int(st) if st.isdigit() else (2 if funder else 0)
+    c = ClobClient(host="https://clob.polymarket.com", chain_id=137, key=key, signature_type=sig, funder=funder)
+    try:
+        cr = c.derive_api_key()
+    except Exception:
+        cr = c.create_or_derive_api_key()
+    return {"apiKey": cr.api_key, "secret": cr.api_secret, "passphrase": cr.api_passphrase}
+
+
+def parse_polybolt_frame(message: str) -> List[Tuple[str, str, float, float, str]]:
+    """One PolyBolt data frame -> [(topic, coin, unix_ts, value, source)]; acks and errors give []."""
+    try:
+        frame = json.loads(message)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(frame, dict) or "op" in frame:
+        return []
+    topic = {"price.crypto": TOPIC_SPOT, "price.crypto.twap": TOPIC_TWAP}.get(frame.get("channel"))
+    p = frame.get("payload")
+    if not topic or not isinstance(p, dict):
+        return []
+    coin = POLYBOLT_COIN.get(str(p.get("symbol") or "").lower())
+    if not coin:
+        return []
+    src = str(p.get("source") or "")
+    out = []
+    rows = p["data"] if isinstance(p.get("data"), list) else [p]
+    for d in rows:
+        if not isinstance(d, dict) or d.get("value") is None:
+            continue
+        ts = _to_unix_seconds(d.get("timestamp"))
+        if ts is None:
+            continue
+        out.append((topic, coin, ts, float(d["value"]), src))
+    return out
 
 Point = Tuple[str, str, float, float]  # (topic, coin, unix_ts, value)
 
@@ -103,8 +169,14 @@ class ChainlinkOracleFeed:
     first real point for that coin has arrived.
     """
 
-    def __init__(self, coins=DEFAULT_COINS, start: bool = True, ping_interval: float = 5.0):
+    def __init__(self, coins=DEFAULT_COINS, start: bool = True, ping_interval: float = 5.0,
+                 creds_provider=polybolt_creds_from_env):
         self.coins = tuple(c.upper() for c in coins)
+        self.creds_provider = creds_provider
+        self.mode = "rtds"                          # "polybolt" once credentials work
+        self._provider = {c: "chainlink" for c in self.coins}   # what we ask PolyBolt for, per coin
+        self._spot_src: Dict[str, str] = {}         # who actually produced the latest spot point
+        self._twap_refused = False                  # TWAP channel refused: average the spot points ourselves
         self.ping_interval = ping_interval
         self.lock = threading.RLock()
         # coin -> (feed_ts, value, received_at)
@@ -136,7 +208,10 @@ class ChainlinkOracleFeed:
     def ingest(self, points: List[Point], received_at: Optional[float] = None):
         now = received_at if received_at is not None else time.time()
         with self.lock:
-            for topic, coin, ts, value in points:
+            for pt in points:
+                topic, coin, ts, value = pt[:4]
+                if topic == TOPIC_SPOT and len(pt) > 4 and pt[4] and coin in self.coins:
+                    self._spot_src[coin] = pt[4]
                 if coin not in self.coins:
                     continue
                 if topic == TOPIC_SPOT:
@@ -167,7 +242,31 @@ class ChainlinkOracleFeed:
         return self._read(self._spot, coin)
 
     def get_twap(self, coin: str = "BTC") -> Tuple[Optional[float], float]:
-        return self._read(self._twap, coin)
+        v, age = self._read(self._twap, coin)
+        if v is not None and age <= 5.0:
+            return v, age
+        # No fresh TWAP from the server (refused without a Chainlink key, or Pyth spot): our own
+        # 60 s average of the spot points, as old as the newest spot point.
+        with self.lock:
+            hist = list(self._spot_history.get(coin.upper(), ()))
+        spot, spot_age = self.get_spot(coin)
+        if spot is None or not hist:
+            return v, age
+        cutoff = hist[-1][0] - TWAP_WINDOW
+        pts = [x for t, x in hist if t >= cutoff]
+        return (sum(pts) / len(pts), spot_age) if pts else (v, age)
+
+    def get_spot_at(self, coin: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
+        """The spot point closest to second `ts` (within max_gap s), else None."""
+        with self.lock:
+            hist = list(self._spot_history.get(coin.upper(), ()))
+        near = [(abs(t - ts), x) for t, x in hist if abs(t - ts) <= max_gap]
+        return min(near)[1] if near else None
+
+    def spot_source(self, coin: str = "BTC") -> str:
+        """'chainlink' (what Polymarket settles on) or 'pyth' (fallback), from the latest spot point."""
+        with self.lock:
+            return self._spot_src.get(coin.upper(), "chainlink")
 
     def is_fresh(self, coin: str = "BTC", max_age: float = 5.0) -> bool:
         s, sa = self.get_spot(coin)
@@ -185,6 +284,8 @@ class ChainlinkOracleFeed:
                 "last_message_age": (time.time() - self.last_message_at) if self.last_message_at else None,
                 "last_error": self.last_error,
                 "unavailable_reason": self.unavailable_reason,
+                "mode": self.mode,
+                "spot_sources": dict(self._spot_src),
                 "coins_with_data": sorted(set(self._spot) & set(self._twap)),
             }
 
@@ -196,7 +297,86 @@ class ChainlinkOracleFeed:
         except ImportError as e:
             self.unavailable_reason = f"websockets package missing ({e}); Chainlink feed disabled."
             return
-        asyncio.run(self._loop())
+        asyncio.run(self._loop_polybolt())
+
+    async def _loop_polybolt(self):
+        """PolyBolt: authenticate with CLOB API credentials, then stream Chainlink (or Pyth) spot and TWAP."""
+        import asyncio
+        import websockets
+
+        creds, tries, backoff = None, 0, 2.0
+        while not self._stop.is_set():
+            if creds is None:
+                try:
+                    creds = await asyncio.to_thread(self.creds_provider) if self.creds_provider else None
+                except Exception as e:
+                    creds = None
+                    self.last_error = f"PolyBolt credentials: {type(e).__name__}"
+                if creds is None:
+                    tries += 1
+                    if self.creds_provider is None or tries >= 3 or not self.last_error.startswith("PolyBolt"):
+                        self.unavailable_reason = "no Polymarket API credentials for PolyBolt; using the legacy RTDS feed"
+                        self.mode = "rtds"
+                        await self._loop()
+                        return
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 30.0)
+                    continue
+            self.mode = "polybolt"
+            try:
+                async with websockets.connect(POLYBOLT_URL, ssl=ssl.create_default_context(), open_timeout=10) as ws:
+                    await ws.send(json.dumps({"op": "auth", "rid": "auth", "auth": creds}))
+                    subscribed = False
+                    while not self._stop.is_set():
+                        try:
+                            msg = await asyncio.wait_for(ws.recv(), timeout=self.ping_interval)
+                        except asyncio.TimeoutError:
+                            if subscribed and self.last_message_at and time.time() - self.last_message_at > 30:
+                                raise ConnectionError("no PolyBolt data for 30s; reconnecting")
+                            continue
+                        if isinstance(msg, bytes):
+                            msg = msg.decode("utf-8", "replace")
+                        frame = json.loads(msg) if msg.lstrip().startswith("{") else {}
+                        op = frame.get("op")
+                        if op == "authed" and not subscribed:
+                            await ws.send(json.dumps({"op": "subscribe", "rid": "subs",
+                                                      "subscriptions": self._polybolt_subscriptions()}))
+                            subscribed, backoff = True, 2.0
+                            self.connected = True
+                        elif op == "error":
+                            code, ch = frame.get("code"), frame.get("channel")
+                            if code == "auth_invalid":
+                                creds = None
+                                raise ConnectionError("PolyBolt rejected the credentials")
+                            if code == "chainlink_key_required":
+                                # Chainlink now needs a key: Pyth spot, our own TWAP. A fresh connection
+                                # is the documented way out of this state.
+                                if ch == "price.crypto.twap":
+                                    self._twap_refused = True
+                                for c in self.coins:
+                                    self._provider[c] = "pyth"
+                                raise ConnectionError("Chainlink key required; switching to Pyth")
+                            self.last_error = f"PolyBolt error {code} on {ch}"
+                        elif op is None:
+                            self.ingest(parse_polybolt_frame(msg))
+            except Exception as e:
+                self.last_error = f"{type(e).__name__}: {str(e)[:120]}"
+            finally:
+                self.connected = False
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30.0)
+
+    def _polybolt_subscriptions(self) -> List[Dict[str, object]]:
+        subs = []
+        for c in self.coins:
+            sym = POLYBOLT_SYMBOL.get(c)
+            if not sym:
+                continue
+            subs.append({"channel": "price.crypto", "filter": {"symbol": sym, "provider": self._provider[c]}})
+            if not self._twap_refused and self._provider[c] == "chainlink":
+                subs.append({"channel": "price.crypto.twap",
+                             "filter": {"symbol": sym, "window_seconds": 60, "provider": "chainlink"}})
+        return subs
 
     async def _loop(self):
         import asyncio

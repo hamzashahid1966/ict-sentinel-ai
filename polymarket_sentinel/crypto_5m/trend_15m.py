@@ -27,11 +27,14 @@ from .day_plan import DayGuard, market_check, review_trade
 ROUND = 900
 
 
-def fee(shares: float, price: float) -> float:
-    return shares * 0.05 * price * (1 - price)   # real BTC 15m taker rate (was 0.07 until 2026-11-29)
+def fee(shares: float, price: float, rate: float = 0.05) -> float:
+    # Taker fee per Polymarket's fee table: 0.05 on BTC 5m/15m up/down, 0.01 on every other crypto market
+    # (ETH/SOL/XRP rounds), checked against each round's feeSchedule on 2026-12-01.
+    return shares * rate * price * (1 - price)
 
 
 class Trend15mBot:
+    FEE_RATE = 0.05                                   # BTC 15m taker fee rate
     ROUND_S = ROUND          # round length in seconds (a subclass can trade another timeframe)
     TF = "15m"
     TAG = "15M"              # prefix of activity titles
@@ -199,7 +202,7 @@ class Trend15mBot:
                       f"Cool-down is over; the bot waits for the BTC trend to point the same way. {mc['text']}")
             return
         shares = self.stake / px
-        commission = fee(shares, px)
+        commission = fee(shares, px, self.FEE_RATE)
         if self.stake + commission > self.balance:
             self._log("15M: not enough paper balance", f"Need ${self.stake + commission:.2f}, have ${self.balance:.2f}.", "warning")
             return
@@ -243,7 +246,7 @@ class Trend15mBot:
         t = self.active
         frac = shares / t["shares"]
         part_cost, part_comm = t["cost"] * frac, t["commission"] * frac
-        exit_fee = 0.0 if maker else fee(shares, bid)
+        exit_fee = 0.0 if maker else fee(shares, bid, self.FEE_RATE)
         self.fees_paid += exit_fee
         proceeds = shares * bid - exit_fee
         pnl = proceeds - part_cost - part_comm
@@ -338,7 +341,7 @@ class Trend15mBot:
         """Sell at the bid (taker) once a target is reached. True if this tick is done."""
         t = self.active
         held_cost = t["cost"] + t["commission"]
-        gain = (t["shares"] * bid - fee(t["shares"], bid) - held_cost) / t["cost"] if t["cost"] > 0 else 0.0
+        gain = (t["shares"] * bid - fee(t["shares"], bid, self.FEE_RATE) - held_cost) / t["cost"] if t["cost"] > 0 else 0.0
         if self.single_tp is not None:
             if gain >= self.single_tp:
                 self._sell(t["shares"], bid, f"cashed out (+{self.single_tp * 100:.0f}%)")

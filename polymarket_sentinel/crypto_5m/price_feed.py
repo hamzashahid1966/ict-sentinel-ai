@@ -196,6 +196,17 @@ class MultiCryptoPriceFeed:
             # Fallback to current spot
             return self._prices.get(sym, DEFAULT_FALLBACK_PRICES.get(sym, 1.0))
 
+    def get_oracle_price_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
+        """The oracle (Chainlink or Pyth) spot at second `ts`, else None."""
+        cl = self.chainlink
+        if cl is None:
+            return None
+        try:
+            v = cl.get_spot_at(symbol.upper(), ts, max_gap)
+        except Exception:
+            return None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
     def get_price_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
         """Our exchange price at second `ts` (the tick closest to it, within max_gap s); None if we have none."""
         sym = symbol.upper()
@@ -234,6 +245,11 @@ class MultiCryptoPriceFeed:
             if (cl_spot is not None and cl_twap is not None
                     and spot_age <= CHAINLINK_MAX_AGE_SECONDS and twap_age <= CHAINLINK_MAX_AGE_SECONDS):
                 source = "chainlink"
+                try:
+                    src = cl.spot_source(sym)                # "pyth" when PolyBolt serves Pyth instead
+                    source = src if src in ("chainlink", "pyth") else "chainlink"
+                except Exception:
+                    pass
                 spot = float(cl_spot)
                 twap = float(cl_twap)
 
