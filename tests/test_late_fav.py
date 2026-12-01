@@ -194,6 +194,19 @@ class TestLateFavStop(unittest.TestCase):
         self.assertEqual(len(b.history), 1)
         self.assertIsNone(b.active)
 
+    def test_30c_stop_sells_earlier(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = LateFavBot(an, auto_start=False, stop_bid=0.30, tag="LATE-SL30")
+        b.tick(R + 185)
+        an.set(R, 0.33, 0.70, 0.31, 0.68)
+        b.tick(R + 230)                                       # bid 31c: still held
+        self.assertIsNotNone(b.active)
+        an.set(R, 0.32, 0.70, 0.30, 0.68)
+        b.tick(R + 235)                                       # bid 30c: stopped out
+        self.assertIsNone(b.active)
+        self.assertEqual(b.history[0]["result"], "stop loss")
+
     def test_no_stop_holds_the_same_dip(self):
         an = FakeAnalyzer()
         an.set(R, 0.72, 0.29, 0.71, 0.28)

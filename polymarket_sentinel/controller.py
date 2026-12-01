@@ -99,6 +99,11 @@ class PolymarketController:
         self.btc_late_sl = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                       stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                       stop_bid=0.20, tag="LATE-SL", log_cat="5M_LATE_SL")
+        # Same with a 30c stop (2026-12-01, user's request): on the recorded trades it made +$61 vs +$83 for
+        # 20c (it stopped 26 later winners vs 12); runs beside LATE-SL to see which holds up on new rounds.
+        self.btc_late_sl30 = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                        stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                        stop_bid=0.30, tag="LATE-SL30", log_cat="5M_LATE_SL30")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -478,6 +483,7 @@ class PolymarketController:
             "btc_late": self.btc_late.get_state(),
             "btc_late_f": self.btc_late_f.get_state(),
             "btc_late_sl": self.btc_late_sl.get_state(),
+            "btc_late_sl30": self.btc_late_sl30.get_state(),
             "live_account": self.get_live_account_status()
         }
 
