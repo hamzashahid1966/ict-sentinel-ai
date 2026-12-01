@@ -45,3 +45,6 @@ real_data/market_rec/
 
 # bot day plans (survive restarts)
 polymarket_sentinel/state/
+
+# data-only PolyBolt wallet (scripts/make_data_wallet.py)
+polybolt_data_wallet.env

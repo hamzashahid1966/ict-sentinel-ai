@@ -71,6 +71,22 @@ class TestFeedReaders(unittest.TestCase):
         self.assertEqual(feed().mode, "rtds")
 
 
+class TestCredsFromEnv(unittest.TestCase):
+    def test_data_wallet_keys_preferred_over_the_wallet_key(self):
+        from unittest.mock import patch
+        from polymarket_sentinel.crypto_5m.chainlink_feed import polybolt_creds_from_env
+        env = {"POLYBOLT_API_KEY": "k", "POLYBOLT_API_SECRET": "s", "POLYBOLT_API_PASSPHRASE": "p",
+               "POLYMARKET_PRIVATE_KEY": "0xshould-not-be-used"}
+        with patch.dict("os.environ", env, clear=True):
+            self.assertEqual(polybolt_creds_from_env(), {"apiKey": "k", "secret": "s", "passphrase": "p"})
+
+    def test_needs_all_three_keys(self):
+        from unittest.mock import patch
+        from polymarket_sentinel.crypto_5m.chainlink_feed import polybolt_creds_from_env
+        with patch.dict("os.environ", {"POLYBOLT_API_KEY": "k", "POLYBOLT_API_SECRET": "s"}, clear=True):
+            self.assertIsNone(polybolt_creds_from_env())             # no passphrase, no wallet key: none
+
+
 class TestOracleSeriesStrike(unittest.TestCase):
     def analyzer(self, oracle_at_open=None, exchange_at_open=61312.85):
         f = MagicMock()

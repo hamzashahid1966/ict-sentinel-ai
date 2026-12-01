@@ -53,10 +53,16 @@ TWAP_WINDOW = 60.0
 
 
 def polybolt_creds_from_env():
-    """CLOB API credentials (apiKey, secret, passphrase) derived from POLYMARKET_PRIVATE_KEY.
-    Deriving only signs an authentication message: it places no order and moves no money.
-    Returns None when no wallet key is configured. Never log the result."""
+    """CLOB API credentials (apiKey, secret, passphrase) for PolyBolt. Never log the result.
+    1. POLYBOLT_API_KEY / POLYBOLT_API_SECRET / POLYBOLT_API_PASSPHRASE: keys of a separate, EMPTY wallet used only
+       for price data (made by scripts/make_data_wallet.py). Preferred on servers: no wallet key is stored there,
+       and API keys alone cannot sign orders.
+    2. Else derived from POLYMARKET_PRIVATE_KEY (authentication only; it places no order and moves no money).
+    Returns None when neither is configured."""
     import os
+    k, s, p = (os.environ.get(n, "").strip() for n in ("POLYBOLT_API_KEY", "POLYBOLT_API_SECRET", "POLYBOLT_API_PASSPHRASE"))
+    if k and s and p:
+        return {"apiKey": k, "secret": s, "passphrase": p}
     key = (os.environ.get("POLYMARKET_PRIVATE_KEY") or "").strip()
     if not key:
         return None
