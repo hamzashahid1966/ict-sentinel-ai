@@ -115,6 +115,15 @@ class PolymarketController:
                                          stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                          skip_hours=(12, 24), max_speed=5.0, stop_bid=0.30,
                                          tag="LATE-F-SL30", log_cat="5M_LATE_F_SL30")
+        # Same plain late rule on ETH's 5-minute rounds (user's go-ahead 2026-12-01): on the recorded days ETH
+        # made +$75 holding vs BTC +$53. No filter, no stop, so it compares with btc_late.
+        self.eth_late = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                   stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                   coin="ETH", tag="ETH-LATE", log_cat="5M_ETH_LATE")
+        # ETH with the 20c stop loss (user's go-ahead 2026-12-01): on the recorded days +$92 vs +$75 holding.
+        self.eth_late_sl = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                      stake=10.0, bankroll=200.0, enabled=True, auto_start=False, stop_bid=0.20,
+                                      coin="ETH", tag="ETH-LATE-SL", log_cat="5M_ETH_LATE_SL")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -497,6 +506,8 @@ class PolymarketController:
             "btc_late_sl30": self.btc_late_sl30.get_state(),
             "btc_late_fsl": self.btc_late_fsl.get_state(),
             "btc_late_fsl30": self.btc_late_fsl30.get_state(),
+            "eth_late": self.eth_late.get_state(),
+            "eth_late_sl": self.eth_late_sl.get_state(),
             "live_account": self.get_live_account_status()
         }
 

@@ -37,6 +37,8 @@ class Btc5mRound:
     bid_up: float = 0.0                     # live CLOB best bid for UP (what a seller receives)
     bid_down: float = 0.0                   # live CLOB best bid for DOWN
     price_source: str = "gamma"             # "clob" = market_price_* are live best asks; "gamma" = stale outcomePrices; "estimate" = synthetic
+    official_strike: Optional[float] = None  # Polymarket's price to beat (Chainlink series), live from its page
+    strike_source: str = "guess"            # how strike_price (our feed's series) was set: "open" | "polymarket+gap" | "guess"
 
 
 @dataclass

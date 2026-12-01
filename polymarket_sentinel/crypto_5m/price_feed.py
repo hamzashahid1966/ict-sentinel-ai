@@ -11,7 +11,7 @@ import socket
 import urllib.request
 import urllib.parse
 import threading
-from typing import Dict, List, Tuple, Any
+from typing import Optional, Dict, List, Tuple, Any
 
 # Enforce strict 3.0s global socket timeout to prevent any thread from hanging indefinitely
 socket.setdefaulttimeout(3.0)
@@ -195,6 +195,17 @@ class MultiCryptoPriceFeed:
                 return round(sum(recent) / len(recent), 4 if sym == "XRP" else 2)
             # Fallback to current spot
             return self._prices.get(sym, DEFAULT_FALLBACK_PRICES.get(sym, 1.0))
+
+    def get_price_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
+        """Our exchange price at second `ts` (the tick closest to it, within max_gap s); None if we have none."""
+        sym = symbol.upper()
+        with self.lock:
+            best = None
+            for t, px in self._tick_history.get(sym, []):
+                gap = abs(t - ts)
+                if gap <= max_gap and (best is None or gap < best[0]):
+                    best = (gap, px)
+        return None if best is None else best[1]
 
     def get_oracle_analysis(self, symbol: str = "BTC") -> Dict[str, Any]:
         """

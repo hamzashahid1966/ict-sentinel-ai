@@ -21,6 +21,11 @@ STOP     (optional, third paper bot "LATE-SL", user's go-ahead 2026-12-01, fixed
          holding: stops sold at ~16c while only 12% of those trades came back to win. A 50c stop lost -$95
          (winners dip too). It helped only in 12-24 UTC, and 20c was picked after looking, so LATE-SL runs
          unfiltered beside LATE on the same rounds; the stop is the only difference.
+COIN     (optional, "ETH-LATE", user's go-ahead 2026-12-01) coin="ETH": the same rule on ETH's 5-minute rounds.
+         The rule was picked on BTC only; on the same 4 recorded days ETH made +$75 holding (304 trades, won 74%
+         at ~71c) vs BTC +$53, SOL +$14, XRP -$76. ETH moves with BTC, so this is not fully separate proof:
+         the paper bot checks it on new rounds. Plain rule (no filter, no stop) so it compares with LATE.
+         "ETH-LATE-SL" adds the 20c stop (on those days ETH +$92 with it vs +$75 holding) beside ETH-LATE.
 """
 import collections
 import math
@@ -41,8 +46,9 @@ class LateFavBot(Trend15mBot):
                  fav_min: float = 0.60, fav_max: float = 0.80, window_start: int = 120, window_end: int = 90,
                  enabled: bool = True, auto_start: bool = True, skip_hours: Optional[Tuple[int, int]] = None,
                  max_speed: Optional[float] = None, stop_bid: Optional[float] = None, tag: str = "LATE",
-                 log_cat: str = "5M_LATE"):
+                 log_cat: str = "5M_LATE", coin: str = "BTC"):
         self.TAG, self.LOG_CAT = tag, log_cat
+        self.coin = coin.upper()
         self.stop_bid = stop_bid
         self.skip_hours, self.max_speed = skip_hours, max_speed
         self._ticks = collections.deque(maxlen=400)           # (time, BTC price), about one a second
@@ -59,13 +65,23 @@ class LateFavBot(Trend15mBot):
         if feed is None:
             return
         try:
-            if hasattr(feed, "is_warm") and not feed.is_warm("BTC"):
+            if hasattr(feed, "is_warm") and not feed.is_warm(self.coin):
                 return
-            px = float(feed.get_price("BTC"))
+            px = float(feed.get_price(self.coin))
         except Exception:
             return
         if px > 0 and (not self._ticks or now - self._ticks[-1][0] >= 0.5):
             self._ticks.append((now, px))
+
+    def _market(self, round_ts: int) -> Dict[str, Any]:
+        try:
+            return self.analyzer.fetch_polymarket_market(self.coin, round_ts, timeframe=self.TF) or {}
+        except Exception:
+            return {}
+
+    def _run_reviews(self, now: float):
+        if self.coin == "BTC":                               # the trade review reads BTC candles only
+            super()._run_reviews(now)
 
     def btc_speed(self, now: float) -> Optional[float]:
         """RMS of the 1-second BTC moves over the last 5 minutes ($ per second); None with under 100 s of data."""
@@ -193,6 +209,13 @@ class LateFavBot(Trend15mBot):
                       "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed,
                       "stop_bid": self.stop_bid}
         st["tag"] = self.TAG
+        st["coin"] = self.coin
+        if self.coin != "BTC":                               # the base state shows the BTC price
+            st["spot"], st["spot_source"] = None, None
+            try:
+                st["spot"], st["spot_source"] = float(self.analyzer.feed.get_price(self.coin)), "binance"
+            except Exception:
+                pass
         st["resume_ts"] = self.resume_ts(time.time())
         st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(
             self.btc_speed(self.last_tick or 0))

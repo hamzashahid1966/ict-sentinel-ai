@@ -248,5 +248,56 @@ class TestLateFavStop(unittest.TestCase):
         self.assertIsNone(bot(FakeAnalyzer()).get_state()["rule"]["stop_bid"])
 
 
+class CoinAnalyzer(FakeAnalyzer):
+    """Answers only for one coin, so a bot asking for the wrong coin sees no market."""
+    def __init__(self, coin):
+        super().__init__()
+        self.coin, self.asked = coin, set()
+
+    def fetch_polymarket_market(self, coin, round_ts, timeframe="5m"):
+        self.asked.add(coin)
+        return super().fetch_polymarket_market(coin, round_ts, timeframe) if coin == self.coin else {"found": False}
+
+
+class TestLateFavCoin(unittest.TestCase):
+    def test_eth_bot_trades_eth_rounds(self):
+        an = CoinAnalyzer("ETH")
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = LateFavBot(an, auto_start=False, coin="ETH", tag="ETH-LATE")
+        b.tick(R + 185)
+        self.assertEqual((b.active["side"], b.active["entry"]), ("UP", 0.72))
+        an.set(R, 1.0, 0.0, 0.99, 0.0, winner="UP")
+        b.tick(R + 301)
+        self.assertEqual(b.history[0]["status"], "WON")
+        self.assertEqual(an.asked, {"ETH"})
+
+    def test_eth_stop_loss(self):
+        an = CoinAnalyzer("ETH")
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = LateFavBot(an, auto_start=False, coin="ETH", stop_bid=0.20, tag="ETH-LATE-SL")
+        b.tick(R + 185)
+        an.set(R, 0.22, 0.80, 0.20, 0.78)
+        b.tick(R + 240)                                       # ETH bid 20c: stopped out
+        self.assertIsNone(b.active)
+        self.assertEqual(b.history[0]["result"], "stop loss")
+        self.assertEqual(an.asked, {"ETH"})
+
+    def test_btc_bot_still_asks_for_btc(self):
+        an = CoinAnalyzer("ETH")
+        an.set(R, 0.72, 0.29, 0.71, 0.28)
+        b = bot(an)
+        b.tick(R + 185)
+        self.assertIsNone(b.active)
+        self.assertEqual(an.asked, {"BTC"})
+
+    def test_eth_state_shows_eth_price(self):
+        an = FakeAnalyzer()
+        an.feed = FakeFeed()
+        an.feed.get_price = lambda c: {"ETH": 3000.0}.get(c, 60000.0)
+        st = LateFavBot(an, auto_start=False, coin="eth", tag="ETH-LATE").get_state()
+        self.assertEqual((st["coin"], st["spot"], st["tag"]), ("ETH", 3000.0, "ETH-LATE"))
+        self.assertEqual(bot(FakeAnalyzer()).get_state()["coin"], "BTC")
+
+
 if __name__ == "__main__":
     unittest.main()

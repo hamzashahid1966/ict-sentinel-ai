@@ -17,6 +17,20 @@ from polymarket_sentinel.crypto_5m import (
 )
 
 
+
+# Polymarket's live price-to-beat page is a network call; these tests set their strikes themselves.
+from unittest.mock import patch as _patch
+from polymarket_sentinel.crypto_5m.round_analyzer import BtcRoundAnalyzer as _Analyzer
+_no_live_ptb = _patch.object(_Analyzer, "fetch_live_price_to_beat", return_value=None)
+
+
+def setUpModule():
+    _no_live_ptb.start()
+
+
+def tearDownModule():
+    _no_live_ptb.stop()
+
 class TestBtc5mScalper(unittest.TestCase):
     def setUp(self):
         self.mock_feed = MagicMock(spec=BtcPriceFeed)

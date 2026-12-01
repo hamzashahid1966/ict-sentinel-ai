@@ -61,6 +61,9 @@ class MultiCryptoRoundAnalyzer:
         self.predictor = NextSessionPredictor(price_feed)
         self.lock = threading.RLock()
         self._strike_prices: Dict[str, float] = {}  # key: f"{coin}_{round_ts}" -> P0
+        self._strike_sources: Dict[str, str] = {}   # same key -> "open" | "polymarket+gap" | "guess"
+        self._feed_gap: Dict[str, Any] = {}         # coin -> (our feed minus Polymarket's line at an open, unix time)
+        self._live_ptb: Dict[str, Any] = {}         # f"{coin}_{round_ts}" -> (price or None, fetched at)
         self._timeline_cache: Dict[str, Any] = {}
         self._book_cache: Dict[str, Any] = {}
         self._ssl_ctx = ssl._create_unverified_context()
@@ -89,7 +92,65 @@ class MultiCryptoRoundAnalyzer:
             if key in self._strike_prices:
                 return self._strike_prices[key]
             self._strike_prices[key] = px
+            self._strike_sources[key] = "open"             # an explicit lock is final (lock_strike keeps it)
             return px
+
+    def fetch_live_price_to_beat(self, coin: str, round_ts: int) -> Optional[float]:
+        """Polymarket's price to beat for a live 5-minute round, as its event page shows it (the round's opening
+        Chainlink price; Gamma's priceToBeat only appears minutes after the close). Cached; None if unavailable."""
+        key = f"{coin.upper()}_{round_ts}"
+        now = time.time()
+        hit = self._live_ptb.get(key)
+        if hit and (hit[0] is not None or now - hit[1] < 15):
+            return hit[0]
+        px = None
+        try:
+            fmt = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+            d = self._http_json(f"https://polymarket.com/api/crypto/crypto-price?symbol={coin.upper()}"
+                                f"&eventStartTime={fmt(round_ts)}&variant=fiveminute&endDate={fmt(round_ts + 300)}",
+                                timeout=2.0)
+            v = d.get("openPrice") if isinstance(d, dict) else None
+            px = float(v) if v is not None and float(v) > 0 else None
+        except Exception:
+            px = None
+        with self.lock:
+            self._live_ptb[key] = (px, now)
+            if len(self._live_ptb) > 60:
+                for k in sorted(self._live_ptb, key=lambda k: self._live_ptb[k][1])[:20]:
+                    self._live_ptb.pop(k, None)
+        return px
+
+    def lock_strike(self, coin: str, round_ts: int, official: Optional[float], fallback_px: float) -> float:
+        """Strike in OUR feed's price series, so 'delta' (feed price now minus strike) is BTC's move since the open,
+        which is what Polymarket settles on. Our feed (Binance USDT, or Coinbase USD online) is not Chainlink and sits
+        tens of dollars away from Polymarket's line, so comparing it with that line directly is wrong (on Dec 1
+        10:45 UTC the old first-sight guess was $61,271 vs Polymarket's $61,200.88-61,222.78, and showed DOWN 94% on
+        a round UP won). Order: (1) our price at the exact open second; (2) Polymarket's line plus our feed's gap
+        measured at a recent open; (3) the old first-sight 60 s average. A worse source is replaced by a better one."""
+        key = f"{coin.upper()}_{round_ts}"
+        rank = {"guess": 0, "polymarket+gap": 1, "open": 2}
+        px, src = None, None
+        try:
+            px = self.feed.get_price_at(coin, round_ts)
+        except Exception:
+            px = None
+        if not isinstance(px, (int, float)) or isinstance(px, bool) or px <= 0:
+            px = None
+        if px:
+            src = "open"
+        elif official:
+            g = self._feed_gap.get(coin.upper())
+            if g and time.time() - g[1] < 1800:
+                px, src = official + g[0], "polymarket+gap"
+        if not px:
+            px, src = float(fallback_px), "guess"
+        with self.lock:
+            if key not in self._strike_prices or rank[src] > rank.get(self._strike_sources.get(key, "guess"), 0):
+                self._strike_prices[key] = float(px)
+                self._strike_sources[key] = src
+            if official and self._strike_sources.get(key) == "open":
+                self._feed_gap[coin.upper()] = (self._strike_prices[key] - official, time.time())
+            return self._strike_prices[key]
 
     def _http_json(self, url: str, timeout: float = 2.5) -> Any:
         req = urllib.request.Request(url, headers=self._headers)
@@ -264,7 +325,9 @@ class MultiCryptoRoundAnalyzer:
         # trading the strike is our own TWAP at first sight of the round. That value
         # must come from a real print: a cold feed still holds the hard-coded fallback
         # price, and locking it produced four-figure phantom deltas in production.
-        if not poly_data.get("price_to_beat") and not feed_warm and f"{coin.upper()}_{round_ts}" not in self._strike_prices:
+        official_strike = poly_data.get("price_to_beat") or self.fetch_live_price_to_beat(coin, round_ts)
+        # Polymarket's line alone is not enough: the strike must be in our feed's series (see lock_strike).
+        if not feed_warm and f"{coin.upper()}_{round_ts}" not in self._strike_prices:
             return Btc5mRound(
                 round_id=round_id, slug=poly_data["slug"], title=poly_data["title"],
                 strike_price=0.0, current_btc_price=twap_px, price_delta=0.0,
@@ -279,8 +342,8 @@ class MultiCryptoRoundAnalyzer:
                 bid_up=float(poly_data.get("bid_up") or 0.0), bid_down=float(poly_data.get("bid_down") or 0.0),
                 price_source=str(poly_data.get("price_source", "gamma")),
             )
-        initial_strike = poly_data.get("price_to_beat") if poly_data.get("price_to_beat") else twap_px
-        strike_px = self.get_or_set_strike(coin, round_ts, initial_strike)
+        strike_px = self.lock_strike(coin, round_ts, official_strike, twap_px)
+        strike_source = self._strike_sources.get(f"{coin.upper()}_{round_ts}", "guess")
 
         # If live Gamma API event is not found:
         # Reflect live market maker pricing consensus (as seen on Polymarket CLOB order book)
@@ -462,7 +525,8 @@ class MultiCryptoRoundAnalyzer:
             oracle_source=str(oracle.get("source", "binance")),
             bid_up=float(poly_data.get("bid_up") or 0.0),
             bid_down=float(poly_data.get("bid_down") or 0.0),
-            price_source=str(poly_data.get("price_source", "gamma")) if poly_data.get("found") else "estimate"
+            price_source=str(poly_data.get("price_source", "gamma")) if poly_data.get("found") else "estimate",
+            official_strike=official_strike, strike_source=strike_source,
         )
 
     def get_upcoming_rounds(self, count: int = 3, now_ts: Optional[int] = None) -> List[Dict[str, Any]]:

@@ -20,6 +20,20 @@ from polymarket_sentinel.crypto_5m.price_feed import MultiCryptoPriceFeed, DEFAU
 from polymarket_sentinel.crypto_5m.round_analyzer import MultiCryptoRoundAnalyzer
 
 
+
+# Polymarket's live price-to-beat page is a network call; these tests set their strikes themselves.
+from unittest.mock import patch as _patch
+from polymarket_sentinel.crypto_5m.round_analyzer import BtcRoundAnalyzer as _Analyzer
+_no_live_ptb = _patch.object(_Analyzer, "fetch_live_price_to_beat", return_value=None)
+
+
+def setUpModule():
+    _no_live_ptb.start()
+
+
+def tearDownModule():
+    _no_live_ptb.stop()
+
 class TestRtdsFrameParser(unittest.TestCase):
     def test_parses_snapshot_frame_into_per_second_points(self):
         frame = json.dumps({

@@ -1177,6 +1177,8 @@ svg.es{width:100%;height:100%;overflow:visible}
         <div id="polyLateSL30Card"></div>
         <div id="polyLateFSLCard"></div>
         <div id="polyLateFSL30Card"></div>
+        <div id="polyEthLateCard"></div>
+        <div id="polyEthLateSLCard"></div>
         <!-- 5M Scalper Active Trade & Recent Settlements -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <!-- Active 5M Bet Slip -->
@@ -2409,7 +2411,7 @@ function lateFavCard(L, key) {
   const rows = (L.history || []).slice(0, 8).map(h => '<span style="display:inline-block;margin:2px 6px 2px 0;padding:1px 6px;border-radius:4px;background:' +
     (h.status === 'WON' ? 'rgba(34,197,94,.15)' : 'rgba(239,68,68,.15)') + '">' + storyClock(h.round_ts) + ' ' + h.side + ' @' + Math.round(h.entry * 100) + '¢ ' + storyMoney(h.pnl) + '</span>').join('');
   return '<div style="background:rgba(56,189,248,.06);border:1px solid rgba(56,189,248,.25);border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.5px;color:var(--tx2);line-height:1.6">' +
-    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center"><span>🧪 <b style="color:#7DD3FC">LATE-FAVOURITE TEST' + ((r.skip_hours || r.max_speed) ? ' + FILTER' : '') + (r.stop_bid ? ' + STOP LOSS ' + Math.round(r.stop_bid * 100) + '¢' : '') + '</b> (paper, $' + L.stake + '): with <b>' + r.window_start + '–' + r.window_end + ' s</b> left, buy the side priced <b>' +
+    '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center"><span>🧪 <b style="color:#7DD3FC">' + (L.coin && L.coin !== 'BTC' ? L.coin + ' ' : '') + 'LATE-FAVOURITE TEST' + ((r.skip_hours || r.max_speed) ? ' + FILTER' : '') + (r.stop_bid ? ' + STOP LOSS ' + Math.round(r.stop_bid * 100) + '¢' : '') + '</b> (paper, $' + L.stake + '): with <b>' + r.window_start + '–' + r.window_end + ' s</b> left, buy the side priced <b>' +
     Math.round((r.fav_min || 0) * 100) + '–' + Math.round((r.fav_max || 0) * 100) + '¢</b>, ' + (r.stop_bid ? 'sell if its bid falls to <b style="color:#FBBF24">' + Math.round(r.stop_bid * 100) + '¢</b> (stop loss), else hold to the result' : 'hold to the result') + ' · no day plan' + filt(r) + '</span>' +
     '<span><button class="btn btn-demo" style="padding:3px 8px;font-size:10px" onclick="lateToggle(\'' + key + '\')">' + (L.is_enabled ? '🟢 Running' : '⏸ Paused') + '</button> ' +
     '<button class="btn btn-demo" style="padding:3px 8px;font-size:10px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4)" onclick="flattenReset(\'' + key + '\')">⟲ Flatten &amp; Reset</button></span></div>' +
@@ -3141,7 +3143,7 @@ function renderPolyTimeline(tl) {
   // 2. Price to Beat (Strike) & Spot
   const cDataForPtb = (window._lastPolyData && window._lastPolyData.btc_5m && window._lastPolyData.btc_5m.coins) ? window._lastPolyData.btc_5m.coins[coin] : null;
   if ($('polyTimelinePtb')) {
-    const ptbVal = (act.price_to_beat !== undefined && act.price_to_beat !== null) ? act.price_to_beat : (cDataForPtb ? cDataForPtb.strike_price : null);
+    const ptbVal = (act.price_to_beat !== undefined && act.price_to_beat !== null) ? act.price_to_beat : (cDataForPtb ? (cDataForPtb.official_strike || cDataForPtb.strike_price) : null);
     if (ptbVal !== undefined && ptbVal !== null && ptbVal > 0) {
       $('polyTimelinePtb').innerText = '$' + ptbVal.toLocaleString('en-US', {minimumFractionDigits: dec, maximumFractionDigits: dec});
     } else {
@@ -3154,8 +3156,9 @@ function renderPolyTimeline(tl) {
     const cData = window._lastPolyData.btc_5m.coins[coin];
     if (cData && cData.spot_price) {
       const sp = cData.spot_price;
-      const ptb = (act.price_to_beat !== undefined && act.price_to_beat !== null) ? act.price_to_beat : (cData.strike_price || sp);
-      const diff = sp - ptb;
+      // The move since the open on OUR feed (spot minus our own strike): our feed is not Chainlink, so subtracting
+      // Polymarket's line from it would add the feed's ~$50-100 gap to every reading.
+      const diff = cData.strike_price ? sp - cData.strike_price : 0;
       const diffSign = diff >= 0 ? '+' : '';
       const diffColor = diff >= 0 ? 'var(--gr)' : 'var(--rd)';
       $('polyTimelineSpot').innerHTML = `$${sp.toLocaleString('en-US', {minimumFractionDigits: dec, maximumFractionDigits: dec})} <span style="font-size:11px;color:${diffColor}">(${diffSign}$${diff.toFixed(dec)})</span>`;
@@ -3809,8 +3812,9 @@ function renderPolymarket(d) {
             <!-- Price vs Strike -->
             <div style="display:flex;justify-content:space-between;align-items:baseline;background:rgba(0,0,0,.2);border-radius:6px;padding:6px 8px">
               <div>
-                <div style="font-size:9px;color:var(--tx3)">Locked Strike (P₀)</div>
-                <div style="font-size:12px;font-weight:800;color:var(--tx1);font-family:'JetBrains Mono',monospace">$${(c.strike_price || 0).toLocaleString('en-US', {minimumFractionDigits: decDigits})}</div>
+                <div style="font-size:9px;color:var(--tx3)">${c.official_strike ? 'Price to beat (Polymarket)' : 'Locked Strike (P₀, our guess)'}</div>
+                <div style="font-size:12px;font-weight:800;color:var(--tx1);font-family:'JetBrains Mono',monospace">$${(c.official_strike || c.strike_price || 0).toLocaleString('en-US', {minimumFractionDigits: decDigits})}</div>
+                ${c.official_strike && c.strike_price ? `<div style="font-size:9px;color:var(--tx3)" title="Our price feed (Binance or Coinbase) is not Chainlink and sits a little away from Polymarket's line, so Delta is BTC's move since the open measured on our feed">our feed at open $${c.strike_price.toLocaleString('en-US', {minimumFractionDigits: decDigits})} (${c.strike_price >= c.official_strike ? '+' : '−'}$${Math.abs(c.strike_price - c.official_strike).toFixed(decDigits)} vs Polymarket${c.strike_source === 'open' ? '' : ', ' + (c.strike_source === 'polymarket+gap' ? 'estimated' : 'late guess')})</div>` : ''}
               </div>
               <div style="text-align:right">
                 <div style="font-size:9px;color:var(--tx3)">Delta vs Strike</div>
@@ -3864,6 +3868,8 @@ function renderPolymarket(d) {
     if ($('polyLateSL30Card')) $('polyLateSL30Card').innerHTML = lateFavCard(d.btc_late_sl30, 'latesl30');
     if ($('polyLateFSLCard')) $('polyLateFSLCard').innerHTML = lateFavCard(d.btc_late_fsl, 'latefsl');
     if ($('polyLateFSL30Card')) $('polyLateFSL30Card').innerHTML = lateFavCard(d.btc_late_fsl30, 'latefsl30');
+    if ($('polyEthLateCard')) $('polyEthLateCard').innerHTML = lateFavCard(d.eth_late, 'ethlate');
+    if ($('polyEthLateSLCard')) $('polyEthLateSLCard').innerHTML = lateFavCard(d.eth_late_sl, 'ethlatesl');
     const rule5 = s.trend_hold_to_close ? TREND5_HOLD : TREND5_RULE;
     // Active trade slip (Supports up to 2 parallel coin trades with staggered condition timer)
     const slip = $('poly5mActiveSlip');
@@ -4522,12 +4528,12 @@ async function poly5mCashout(sym) {
 }
 
 async function flattenReset(bot) {
-  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : bot === 'latesl' ? 'late-favourite + 20c stop loss test' : bot === 'latesl30' ? 'late-favourite + 30c stop loss test' : bot === 'latefsl' ? 'late-favourite + filter + 20c stop loss test' : bot === 'latefsl30' ? 'late-favourite + filter + 30c stop loss test' : '15-minute';
+  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : bot === 'latesl' ? 'late-favourite + 20c stop loss test' : bot === 'latesl30' ? 'late-favourite + 30c stop loss test' : bot === 'latefsl' ? 'late-favourite + filter + 20c stop loss test' : bot === 'latefsl30' ? 'late-favourite + filter + 30c stop loss test' : bot === 'ethlate' ? 'ETH late-favourite test' : bot === 'ethlatesl' ? 'ETH late-favourite + 20c stop loss test' : '15-minute';
   if (!confirm('Flatten & reset the ' + name + ' paper bot?\n\nCloses any open paper trade and resets the balance, trade list, day plan and cool-down to a fresh start. It keeps running and trades from the next round.')) return;
   let d = {};
   try { d = await (await fetch('/api/polymarket/' + bot + '/reset-all', {method: 'POST'})).json(); } catch (e) {}
   if (!d.ok) { alert('Not reset: ' + (d.reason || 'no answer from the server')); return; }
-  if (bot === '5m' || bot === 'late' || bot === 'latef' || bot === 'latesl' || bot === 'latesl30' || bot === 'latefsl' || bot === 'latefsl30') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
+  if (bot === '5m' || bot === 'late' || bot === 'latef' || bot === 'latesl' || bot === 'latesl30' || bot === 'latefsl' || bot === 'latefsl30' || bot === 'ethlate' || bot === 'ethlatesl') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
 }
 
 async function polyForceSettle() {
@@ -4717,6 +4723,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "is_enabled": POLY_BOT.btc_late_fsl30.toggle()})
         elif self.path == "/api/polymarket/latefsl30/reset-all":
             self._json(POLY_BOT.btc_late_fsl30.flatten_and_reset())
+        elif self.path == "/api/polymarket/ethlate/toggle":
+            self._json({"ok": True, "is_enabled": POLY_BOT.eth_late.toggle()})
+        elif self.path == "/api/polymarket/ethlate/reset-all":
+            self._json(POLY_BOT.eth_late.flatten_and_reset())
+        elif self.path == "/api/polymarket/ethlatesl/toggle":
+            self._json({"ok": True, "is_enabled": POLY_BOT.eth_late_sl.toggle()})
+        elif self.path == "/api/polymarket/ethlatesl/reset-all":
+            self._json(POLY_BOT.eth_late_sl.flatten_and_reset())
         elif self.path == "/api/polymarket/5m/cashout":
             body = self._read_body()
             sym = body.get("symbol", "")
@@ -5022,6 +5036,8 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     POLY_BOT.btc_late_sl30.start()                           # same, with a 30c stop loss
     POLY_BOT.btc_late_fsl.start()                            # filter + 20c stop loss
     POLY_BOT.btc_late_fsl30.start()                          # filter + 30c stop loss
+    POLY_BOT.eth_late.start()                                # same plain rule on ETH's 5-minute rounds
+    POLY_BOT.eth_late_sl.start()                             # ETH with a 20c stop loss
     if only == "pm5m":
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
               flush=True)
