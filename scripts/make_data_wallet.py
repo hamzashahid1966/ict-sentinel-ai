@@ -16,6 +16,8 @@ import os
 import ssl
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # project root
+
 OUT = "polybolt_data_wallet.env"
 
 
@@ -32,7 +34,8 @@ def main():
     key = acct.key.hex()
     key = key if key.startswith("0x") else "0x" + key
     client = ClobClient(host="https://clob.polymarket.com", chain_id=137, key=key, signature_type=0)
-    creds = client.create_or_derive_api_key()
+    from polymarket_sentinel.crypto_5m.chainlink_feed import clob_api_creds
+    creds = clob_api_creds(client)
     if not (creds and creds.api_key and creds.api_secret and creds.api_passphrase):
         sys.exit("Polymarket did not return API keys for the new wallet; nothing was saved.")
 

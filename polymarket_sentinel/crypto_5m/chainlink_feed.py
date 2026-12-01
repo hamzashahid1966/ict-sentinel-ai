@@ -52,6 +52,18 @@ POLYBOLT_COIN = {v: k for k, v in POLYBOLT_SYMBOL.items()}
 TWAP_WINDOW = 60.0
 
 
+def clob_api_creds(client):
+    """Existing CLOB API credentials for the client's wallet, or new ones. The method names differ between
+    py-clob-client (create_or_derive_api_creds) and py-clob-client-v2 (create_or_derive_api_key)."""
+    for name in ("create_or_derive_api_creds", "create_or_derive_api_key"):
+        if hasattr(client, name):
+            return getattr(client, name)()
+    try:
+        return client.derive_api_key()
+    except Exception:
+        return client.create_api_key()
+
+
 def polybolt_creds_from_env():
     """CLOB API credentials (apiKey, secret, passphrase) for PolyBolt. Never log the result.
     1. POLYBOLT_API_KEY / POLYBOLT_API_SECRET / POLYBOLT_API_PASSPHRASE: keys of a separate, EMPTY wallet used only
@@ -76,10 +88,7 @@ def polybolt_creds_from_env():
     st = (os.environ.get("POLYMARKET_SIGNATURE_TYPE") or "").strip()
     sig = int(st) if st.isdigit() else (2 if funder else 0)
     c = ClobClient(host="https://clob.polymarket.com", chain_id=137, key=key, signature_type=sig, funder=funder)
-    try:
-        cr = c.derive_api_key()
-    except Exception:
-        cr = c.create_or_derive_api_key()
+    cr = clob_api_creds(c)
     return {"apiKey": cr.api_key, "secret": cr.api_secret, "passphrase": cr.api_passphrase}
 
 

@@ -87,6 +87,23 @@ class TestCredsFromEnv(unittest.TestCase):
             self.assertIsNone(polybolt_creds_from_env())             # no passphrase, no wallet key: none
 
 
+class TestClobApiCreds(unittest.TestCase):
+    def test_works_with_both_library_versions(self):
+        from polymarket_sentinel.crypto_5m.chainlink_feed import clob_api_creds
+
+        class V1:                                       # py-clob-client: create_or_derive_api_creds
+            def create_or_derive_api_creds(self): return "v1"
+
+        class V2:                                       # py-clob-client-v2: create_or_derive_api_key
+            def create_or_derive_api_key(self): return "v2"
+
+        class Old:                                      # neither: derive, else create
+            def derive_api_key(self): raise RuntimeError("no key yet")
+            def create_api_key(self): return "created"
+
+        self.assertEqual([clob_api_creds(c()) for c in (V1, V2, Old)], ["v1", "v2", "created"])
+
+
 class TestOracleSeriesStrike(unittest.TestCase):
     def analyzer(self, oracle_at_open=None, exchange_at_open=61312.85):
         f = MagicMock()
