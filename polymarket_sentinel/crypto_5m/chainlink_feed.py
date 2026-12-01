@@ -278,6 +278,21 @@ class ChainlinkOracleFeed:
         near = [(abs(t - ts), x) for t, x in hist if abs(t - ts) <= max_gap]
         return min(near)[1] if near else None
 
+    def get_twap_at(self, coin: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
+        """The Chainlink 60 s TWAP at second `ts`: Polymarket's price to beat is this value at the round's open
+        (Dec 1 12:55 UTC: page $61,241.48 = PolyBolt TWAP $61,241.48; the plain spot was $61,232.78). Falls back to
+        our own 60 s average of the spot points when the server TWAP is missing. None if we cannot tell."""
+        with self.lock:
+            twap = list(self._twap_history.get(coin.upper(), ()))
+            spot = list(self._spot_history.get(coin.upper(), ()))
+        near = [(abs(t - ts), x) for t, x in twap if abs(t - ts) <= max_gap]
+        if near:
+            return min(near)[1]
+        window = [x for t, x in spot if ts - TWAP_WINDOW <= t <= ts]
+        if len(window) >= 30 and any(t <= ts - TWAP_WINDOW + 5 for t, _ in spot):
+            return sum(window) / len(window)
+        return None
+
     def spot_source(self, coin: str = "BTC") -> str:
         """'chainlink' (what Polymarket settles on) or 'pyth' (fallback), from the latest spot point."""
         with self.lock:

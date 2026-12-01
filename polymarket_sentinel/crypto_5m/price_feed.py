@@ -207,6 +207,17 @@ class MultiCryptoPriceFeed:
             return None
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
+    def get_oracle_twap_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
+        """The oracle's 60 s TWAP at second `ts` (Polymarket's price to beat at a round open), else None."""
+        cl = self.chainlink
+        if cl is None:
+            return None
+        try:
+            v = cl.get_twap_at(symbol.upper(), ts, max_gap)
+        except Exception:
+            return None
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
     def get_price_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
         """Our exchange price at second `ts` (the tick closest to it, within max_gap s); None if we have none."""
         sym = symbol.upper()

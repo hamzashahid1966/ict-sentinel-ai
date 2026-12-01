@@ -128,6 +128,33 @@ class TestOracleSeriesStrike(unittest.TestCase):
         self.assertEqual((ex, cl), (61312.85, 61247.739))   # $65 apart: each compared only with its own series
 
 
+R2 = 1796129700                                       # Dec 1 12:55 UTC: page line $61,241.48 = Chainlink TWAP at the open
+
+
+class TestTwapLine(unittest.TestCase):
+    def test_twap_at_the_open_second(self):
+        f = feed()
+        f.ingest([(TOPIC_TWAP, "BTC", R2 - 1, 61241.4816792576), (TOPIC_TWAP, "BTC", R2, 61241.4816792576),
+                  (TOPIC_TWAP, "BTC", R2 + 1, 61241.0585631572), (TOPIC_SPOT, "BTC", R2, 61232.7816423575, "chainlink")])
+        self.assertAlmostEqual(f.get_twap_at("BTC", R2), 61241.4816792576)
+
+    def test_own_average_when_no_server_twap(self):
+        f = feed()
+        f.ingest([(TOPIC_SPOT, "BTC", R2 - 60 + i, 100.0 + i, "pyth") for i in range(61)])
+        self.assertAlmostEqual(f.get_twap_at("BTC", R2), 130.0)
+        self.assertIsNone(feed().get_twap_at("BTC", R2))
+
+    def test_twap_line_beats_the_spot_open_and_gamma_beats_both(self):
+        f = MagicMock()
+        f.get_oracle_price_at.return_value = None
+        an = BtcRoundAnalyzer(f)
+        spot = an.lock_strike("BTC", R2, 61232.78, 0, series="chainlink", official_kind="spot-open")
+        twap = an.lock_strike("BTC", R2, 61241.48, 0, series="chainlink", official_kind="twap-open")
+        gamma = an.lock_strike("BTC", R2, 61241.50, 0, series="chainlink", official_kind="gamma")
+        again = an.lock_strike("BTC", R2, 61232.78, 0, series="chainlink", official_kind="spot-open")
+        self.assertEqual((spot, twap, gamma, again), (61232.78, 61241.48, 61241.50, 61241.50))
+
+
 class TestOracleAnalysisSource(unittest.TestCase):
     def test_reports_pyth_when_polybolt_serves_pyth(self):
         from polymarket_sentinel.crypto_5m.price_feed import MultiCryptoPriceFeed

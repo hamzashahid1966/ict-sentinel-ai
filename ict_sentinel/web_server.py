@@ -1072,7 +1072,7 @@ svg.es{width:100%;height:100%;overflow:visible}
               <div style="font-size:13.5px;font-weight:800;color:var(--tx1);font-family:'JetBrains Mono',monospace" id="polyTimelinePtb">--</div>
             </div>
             <div style="border-left:1px solid rgba(255,255,255,.1);padding-left:12px">
-              <div style="font-size:9.5px;color:var(--tx3);text-transform:uppercase;font-weight:700">Current Spot</div>
+              <div style="font-size:9.5px;color:var(--tx3);text-transform:uppercase;font-weight:700">Current Price (60s avg)</div>
               <div style="font-size:13.5px;font-weight:800;color:#FBBF24;font-family:'JetBrains Mono',monospace" id="polyTimelineSpot">--</div>
             </div>
           </div>
@@ -3155,7 +3155,8 @@ function renderPolyTimeline(tl) {
   if ($('polyTimelineSpot') && window._lastPolyData && window._lastPolyData.btc_5m && window._lastPolyData.btc_5m.coins) {
     const cData = window._lastPolyData.btc_5m.coins[coin];
     if (cData && cData.spot_price) {
-      const sp = cData.spot_price;
+      // Polymarket settles on Chainlink's 60 s TWAP, and its page shows that as "Current Price": use it when live.
+      const sp = (cData.oracle_source === 'chainlink' || cData.oracle_source === 'pyth') && cData.twap_price ? cData.twap_price : cData.spot_price;
       // The move since the open on OUR feed (spot minus our own strike): our feed is not Chainlink, so subtracting
       // Polymarket's line from it would add the feed's ~$50-100 gap to every reading.
       const diff = cData.strike_price ? sp - cData.strike_price : 0;
