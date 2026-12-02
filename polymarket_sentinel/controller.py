@@ -72,6 +72,7 @@ class PolymarketController:
         # Started by the web server (start_15m_bot), never by imports.
         from .crypto_5m.trend_15m import Trend15mBot
         from .crypto_5m.late_fav import LateFavBot
+        from .crypto_5m.flip_bot import FlipBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
                                    # user's choice 2026-11-29 (was hold-to-close): sell everything once it is +40%;
@@ -146,6 +147,18 @@ class PolymarketController:
         self.eth_late_am = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                       stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                       skip_hours=(12, 24), coin="ETH", tag="ETH-LATE-AM", log_cat="5M_ETH_LATE_AM")
+        # Flip bots (user's go-ahead 2026-12-02): after a BIG round (over 2.5x the median size of the 12 before it)
+        # or a 4+ streak, buy the other side 5-15 s into the next round at 40-60c and hold. On 60 days of Binance
+        # candles the next round went the same way only 44-46% of the time after those rounds (BTC and ETH, both
+        # halves); on the recorded Polymarket books the flip side cost ~50c and won 57.6% (118 trades, not proven).
+        # Pass/fail decided in advance: after ~150 trades (both bots together), win rate >= 3 points above
+        # break-even, else drop them (research/pm_next_round_test.py, crypto_5m/flip_bot.py).
+        self.btc_flip = FlipBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="BTC",
+                                tag="FLIP", log_cat="5M_FLIP", stake=10.0, bankroll=200.0, enabled=True,
+                                auto_start=False)
+        self.eth_flip = FlipBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="ETH",
+                                tag="ETH-FLIP", log_cat="5M_ETH_FLIP", stake=10.0, bankroll=200.0, enabled=True,
+                                auto_start=False)
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -535,6 +548,8 @@ class PolymarketController:
             "btc_late_c": self.btc_late_c.get_state(),
             "btc_late_f74": self.btc_late_f74.get_state(),
             "eth_late_am": self.eth_late_am.get_state(),
+            "btc_flip": self.btc_flip.get_state(),
+            "eth_flip": self.eth_flip.get_state(),
             "live_account": self.get_live_account_status()
         }
 
