@@ -124,6 +124,11 @@ class PolymarketController:
         self.eth_late_sl = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                       stake=10.0, bankroll=200.0, enabled=True, auto_start=False, stop_bid=0.20,
                                       coin="ETH", tag="ETH-LATE-SL", log_cat="5M_ETH_LATE_SL")
+        # Late rule + candle filter (user's idea 2026-12-02): skip when the last 1-minute BTC candle before the buy
+        # is tiny or mostly wick. Runs beside btc_late on the same rounds; the filter is the only difference.
+        self.btc_late_c = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                     stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                     candle_filter=True, tag="LATE-C", log_cat="5M_LATE_C")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -510,6 +515,7 @@ class PolymarketController:
             "btc_late_fsl30": self.btc_late_fsl30.get_state(),
             "eth_late": self.eth_late.get_state(),
             "eth_late_sl": self.eth_late_sl.get_state(),
+            "btc_late_c": self.btc_late_c.get_state(),
             "live_account": self.get_live_account_status()
         }
 

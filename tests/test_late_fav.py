@@ -248,6 +248,60 @@ class TestLateFavStop(unittest.TestCase):
         self.assertIsNone(bot(FakeAnalyzer()).get_state()["rule"]["stop_bid"])
 
 
+def candle_bot(an, last):
+    """LATE-C with an hour of ordinary $20-body candles, then minute 3 of round R shaped as `last` (o, h, l, c)."""
+    b = LateFavBot(an, auto_start=False, candle_filter=True, tag="LATE-C")
+    m = R // 60
+    for k in range(m - 60, m + 2):
+        b._candles[k] = [60000.0, 60030.0, 59990.0, 60020.0]      # body $20, range $40
+    b._candles[m + 2] = list(last)
+    return b
+
+
+class TestLateFavCandle(unittest.TestCase):
+    def test_normal_candle_trades(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29)
+        b = candle_bot(an, (60000, 60030, 59995, 60025))          # body $25 (1.25x), wick 29%
+        b.tick(R + 185)
+        self.assertEqual(b.active["side"], "UP")
+        self.assertEqual(b.active["snapshot"]["candle"]["usual"], 20.0)
+
+    def test_tiny_candle_skips(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29)
+        b = candle_bot(an, (60000, 60006, 59996, 60005))          # body $5 (0.25x)
+        b.tick(R + 185)
+        self.assertIsNone(b.active)
+        self.assertIn(R, b.decided_rounds)
+
+    def test_wicky_candle_skips(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29)
+        b = candle_bot(an, (60000, 60060, 59960, 60015))          # body $15 (0.75x) but 85% wick
+        b.tick(R + 185)
+        self.assertIsNone(b.active)
+
+    def test_no_history_after_restart_skips(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.72, 0.29)
+        b = LateFavBot(an, auto_start=False, candle_filter=True, tag="LATE-C")
+        b.tick(R + 185)
+        self.assertIsNone(b.active)
+        self.assertTrue(b.get_state()["rule"]["candle_filter"])
+        self.assertFalse(bot(FakeAnalyzer()).get_state()["rule"]["candle_filter"])
+
+    def test_candles_built_from_prices(self):
+        an = FakeAnalyzer()
+        an.feed = FakeFeed()
+        b = LateFavBot(an, auto_start=False, candle_filter=True)
+        t0 = R - R % 60
+        for i, p in enumerate((100.0, 105.0, 98.0, 101.0)):
+            an.feed.px = p
+            b.tick(t0 + i * 10)
+        self.assertEqual(b._candles[t0 // 60], [100.0, 105.0, 98.0, 101.0])
+
+
 class CoinAnalyzer(FakeAnalyzer):
     """Answers only for one coin, so a bot asking for the wrong coin sees no market."""
     def __init__(self, coin):

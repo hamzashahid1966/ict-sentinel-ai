@@ -28,6 +28,12 @@ COIN     (optional, "ETH-LATE", user's go-ahead 2026-12-01) coin="ETH": the same
          "ETH-LATE-SL" adds the 20c stop (on those days ETH +$92 with it vs +$75 holding) beside ETH-LATE.
          FEE (2026-12-01): ETH 5m rounds charge taker rate 0.01, not BTC's 0.05 (Polymarket's fee table and every
          recorded round's feeSchedule). With the real fee the same days give ETH +$111 holding, +$135 with the stop.
+CANDLE   (optional, "LATE-C", user's idea 2026-12-02, limits fixed before looking at the results)
+         candle_filter=True: skip when the last complete 1-minute BTC candle before the buy is tiny (body under
+         0.5x the median 1-minute body of the previous hour) or mostly wick (over 60% of its range: indecision).
+         On 340 recorded trades (Nov 28 - Dec 2, scratchpad candle_test.py) the kept trades made +$126 (76% won)
+         vs +$44 for all; skipped ones -$82, but most of that on Dec 1. Counting dojis over 3 minutes showed
+         nothing, and a candle pointing our way did not help. Runs beside LATE on the same rounds.
 """
 import collections
 import math
@@ -48,13 +54,15 @@ class LateFavBot(Trend15mBot):
                  fav_min: float = 0.60, fav_max: float = 0.80, window_start: int = 120, window_end: int = 90,
                  enabled: bool = True, auto_start: bool = True, skip_hours: Optional[Tuple[int, int]] = None,
                  max_speed: Optional[float] = None, stop_bid: Optional[float] = None, tag: str = "LATE",
-                 log_cat: str = "5M_LATE", coin: str = "BTC"):
+                 log_cat: str = "5M_LATE", coin: str = "BTC", candle_filter: bool = False):
         self.TAG, self.LOG_CAT = tag, log_cat
         self.coin = coin.upper()
         self.FEE_RATE = 0.05 if self.coin == "BTC" else 0.01   # Polymarket: BTC 5m 0.05, ETH/SOL/XRP 5m 0.01
         self.stop_bid = stop_bid
         self.skip_hours, self.max_speed = skip_hours, max_speed
         self._ticks = collections.deque(maxlen=400)           # (time, BTC price), about one a second
+        self.candle_filter = candle_filter
+        self._candles: "collections.OrderedDict[int, list]" = collections.OrderedDict()   # minute -> [o, h, l, c]
         super().__init__(analyzer, activity_callback, stake=stake, bankroll=bankroll, min_price=fav_min,
                          max_price=fav_max, entry_seconds=self.ROUND_S - window_start,
                          latest_entry_seconds=self.ROUND_S - window_end, half_at=None, rest_at=None,
@@ -75,6 +83,35 @@ class LateFavBot(Trend15mBot):
             return
         if px > 0 and (not self._ticks or now - self._ticks[-1][0] >= 0.5):
             self._ticks.append((now, px))
+        if px > 0 and self.candle_filter:
+            self._add_candle(now, px)
+
+    # ---------------------------------------------------------------- 1-minute candles
+    def _add_candle(self, now: float, px: float):
+        m = int(now) // 60
+        c = self._candles.get(m)
+        if c is None:
+            self._candles[m] = [px, px, px, px]
+            while len(self._candles) > 120:
+                self._candles.popitem(last=False)
+        else:
+            c[1], c[2], c[3] = max(c[1], px), min(c[2], px), px
+
+    def candle_info(self, r: int) -> Optional[Dict[str, float]]:
+        """The last complete 1-minute candle before the buy (minute 3 of the round, 120-180 s): body vs the median
+        1-minute body of the previous hour, and how much of its range is wick. None without enough history
+        (needs 30 minutes of candles after a restart)."""
+        m = r // 60
+        last = self._candles.get(m + 2)
+        bodies = [abs(c[3] - c[0]) for k, c in self._candles.items() if m - 60 <= k < m]
+        if last is None or len(bodies) < 30:
+            return None
+        bodies.sort()
+        med = bodies[len(bodies) // 2]
+        o, h, l, c = last
+        body, rng = abs(c - o), h - l
+        return {"rel": body / med if med > 0 else 0.0, "wick": (1 - body / rng) if rng > 0 else 1.0,
+                "body": round(body, 2), "usual": round(med, 2)}
 
     def _market(self, round_ts: int) -> Dict[str, Any]:
         try:
@@ -100,7 +137,7 @@ class LateFavBot(Trend15mBot):
 
     def tick(self, now: Optional[float] = None):
         now = time.time() if now is None else now
-        if self.max_speed is not None:
+        if self.max_speed is not None or self.candle_filter:
             self._sample(now)
         super().tick(now)
 
@@ -128,6 +165,15 @@ class LateFavBot(Trend15mBot):
                 return "BTC speed not known yet (needs 100 s of prices after a restart)."
             if sp >= self.max_speed:
                 return f"BTC is fast: ${sp:.1f} a second (limit ${self.max_speed:g}); a late lead can vanish."
+        if self.candle_filter:
+            ci = self.candle_info(r)
+            if ci is None:
+                return "Candle history not ready yet (needs 30 minutes of prices after a restart)."
+            if ci["rel"] < 0.5:
+                return (f"Last 1-minute candle is tiny (${ci['body']:,.0f} body vs ${ci['usual']:,.0f} usual, "
+                        f"{ci['rel']:.2f}x): the move has stalled.")
+            if ci["wick"] > 0.6:
+                return f"Last 1-minute candle is mostly wick ({ci['wick'] * 100:.0f}% of its range): indecision."
         return None
 
     def _maybe_enter(self, now: float):
@@ -177,7 +223,8 @@ class LateFavBot(Trend15mBot):
                        "commission": commission, "half_sold": False, "banked": 0.0,
                        "opened": datetime.now(timezone.utc).isoformat(), "notes": [], "market": None,
                        "snapshot": {"shares": shares, "cost": self.stake, "commission": commission,
-                                    "btc_speed": None if speed is None else round(speed, 2)},
+                                    "btc_speed": None if speed is None else round(speed, 2),
+                                    "candle": self.candle_info(r) if self.candle_filter else None},
                        "why": f"{left} s before the close the market favoured {side} at {px * 100:.0f}c "
                               f"(the rule buys the favourite at {self.min_price * 100:.0f}-{self.max_price * 100:.0f}c "
                               f"with {self.window_start}-{self.window_end} s left) and holds to the result."}
@@ -210,7 +257,7 @@ class LateFavBot(Trend15mBot):
         st["rule"] = {"fav_min": self.min_price, "fav_max": self.max_price, "window_start": self.window_start,
                       "window_end": self.window_end, "hold_to_close": True,
                       "skip_hours": list(self.skip_hours) if self.skip_hours else None, "max_speed": self.max_speed,
-                      "stop_bid": self.stop_bid}
+                      "stop_bid": self.stop_bid, "candle_filter": self.candle_filter}
         st["tag"] = self.TAG
         st["coin"] = self.coin
         st["fee_rate"] = self.FEE_RATE
