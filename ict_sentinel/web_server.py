@@ -4932,10 +4932,20 @@ def arm_5m_paper_bot(poly_bot) -> bool:
     return True
 
 
+def arm_5m_on_start() -> bool:
+    """Whether the 5M trend bot switches itself on when the server starts (default: no, user's request
+    2026-12-02: the free Render server restarts often, and each restart used to switch the bot back on).
+    ARM_5M_ON_START=1 restores the old behaviour (paper only; never when live is enabled)."""
+    import os
+    return os.environ.get("ARM_5M_ON_START", "0").strip() == "1"
+
+
 def keep_awake_url() -> Optional[str]:
     """Render's free plan puts a web service to sleep after 15 minutes without outside visits, which stops the
     bots. On Render (it sets RENDER_EXTERNAL_URL) the server visits its own public /healthz every 9 minutes;
-    that request goes out through Render's front door, so it counts as a visit. KEEP_AWAKE=0 turns it off."""
+    that request goes out through Render's front door, so it counts as a visit. KEEP_AWAKE=0 turns it off.
+    Dec 1-2 2026: the server still slept overnight with this running, so it does not count as a visit on its own;
+    .github/workflows/keep-awake.yml now visits /healthz from outside every 5 minutes."""
     import os
     base = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
     if not base or os.environ.get("KEEP_AWAKE", "1") == "0":
@@ -5045,9 +5055,11 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     POLY_BOT.btc_late_fsl30.start()                          # filter + 30c stop loss
     POLY_BOT.eth_late.start()                                # same plain rule on ETH's 5-minute rounds
     POLY_BOT.eth_late_sl.start()                             # ETH with a 20c stop loss
-    if only == "pm5m":
+    if only == "pm5m" and arm_5m_on_start():
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
               flush=True)
+    elif only == "pm5m":
+        print("[*] 5M trend bot left off (start it from the dashboard; ARM_5M_ON_START=1 starts it on boot)", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

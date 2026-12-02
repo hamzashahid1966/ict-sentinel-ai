@@ -70,6 +70,13 @@ class TestPm5mOnlyMode(unittest.TestCase):
             self.assertFalse(arm_5m_paper_bot(p))
             self.assertFalse(p.btc_scalper.is_enabled)
 
+    def test_5m_stays_off_on_start_unless_asked(self):
+        from ict_sentinel.web_server import arm_5m_on_start
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(arm_5m_on_start())
+        with patch.dict(os.environ, {"ARM_5M_ON_START": "1"}):
+            self.assertTrue(arm_5m_on_start())
+
     def test_mode_comes_from_the_environment(self):
         from ict_sentinel.web_server import server_only_mode
         with patch.dict(os.environ, {"SENTINEL_ONLY": "PM5M"}):
