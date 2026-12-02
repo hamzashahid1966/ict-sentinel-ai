@@ -73,6 +73,7 @@ class PolymarketController:
         from .crypto_5m.trend_15m import Trend15mBot
         from .crypto_5m.late_fav import LateFavBot
         from .crypto_5m.flip_bot import FlipBot
+        from .crypto_5m.sure_bot import SureBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
                                    # user's choice 2026-11-29 (was hold-to-close): sell everything once it is +40%;
@@ -158,6 +159,16 @@ class PolymarketController:
                                 auto_start=False)
         self.eth_flip = FlipBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="ETH",
                                 tag="ETH-FLIP", log_cat="5M_ETH_FLIP", stake=10.0, bankroll=200.0, enabled=True,
+                                auto_start=False)
+        # SURE bots (user's go-ahead 2026-12-02): from 270 to 60 s left, buy a side only when its ask is 10c+ below
+        # our own chance (Chainlink settlement model, chance >= 80%), skipping sides whose price just fell 5c+.
+        # Recorded books: won 78-87% at ~73c, +$0.72 to +$1.79 a trade, but the price catches up within 1-2 s, so
+        # this is a speed test (each trade records the ask 1 s and 2 s later). See crypto_5m/sure_bot.py.
+        self.btc_sure = SureBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="BTC",
+                                tag="SURE", log_cat="5M_SURE", stake=10.0, bankroll=200.0, enabled=True,
+                                auto_start=False)
+        self.eth_sure = SureBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="ETH",
+                                tag="ETH-SURE", log_cat="5M_ETH_SURE", stake=10.0, bankroll=200.0, enabled=True,
                                 auto_start=False)
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
@@ -550,6 +561,8 @@ class PolymarketController:
             "eth_late_am": self.eth_late_am.get_state(),
             "btc_flip": self.btc_flip.get_state(),
             "eth_flip": self.eth_flip.get_state(),
+            "btc_sure": self.btc_sure.get_state(),
+            "eth_sure": self.eth_sure.get_state(),
             "live_account": self.get_live_account_status()
         }
 
