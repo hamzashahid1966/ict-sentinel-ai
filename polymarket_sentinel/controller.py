@@ -138,6 +138,14 @@ class PolymarketController:
                                        stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                        fav_max=0.74, skip_hours=(12, 24), max_speed=5.0,
                                        tag="LATE-F74", log_cat="5M_LATE_F74")
+        # ETH late rule, mornings only (user's go-ahead 2026-12-02): on the recorded days (Nov 27 - Dec 2) ETH's
+        # late rule won 77% in 00-12 UTC vs ~72% needed (260 trades, about +$0.75 a $10 trade, borderline), and lost
+        # in 12-24 UTC, the same pattern as BTC; ETH's fee is 1/5 of BTC's (research/pm_ideas_grid_test.py,
+        # PM_COIN=eth). No speed filter (that is BTC's speed). Pass/fail decided in advance: after ~250 trades, win
+        # rate >= 3 points above break-even and no day worse than -$50, else drop it.
+        self.eth_late_am = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                      stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                      skip_hours=(12, 24), coin="ETH", tag="ETH-LATE-AM", log_cat="5M_ETH_LATE_AM")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -526,6 +534,7 @@ class PolymarketController:
             "eth_late_sl": self.eth_late_sl.get_state(),
             "btc_late_c": self.btc_late_c.get_state(),
             "btc_late_f74": self.btc_late_f74.get_state(),
+            "eth_late_am": self.eth_late_am.get_state(),
             "live_account": self.get_live_account_status()
         }
 

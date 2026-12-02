@@ -1181,6 +1181,7 @@ svg.es{width:100%;height:100%;overflow:visible}
         <div id="polyEthLateSLCard"></div>
         <div id="polyLateCCard"></div>
         <div id="polyLateF74Card"></div>
+        <div id="polyEthLateAMCard"></div>
         <!-- 5M Scalper Active Trade & Recent Settlements -->
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
           <!-- Active 5M Bet Slip -->
@@ -3875,6 +3876,7 @@ function renderPolymarket(d) {
     if ($('polyEthLateSLCard')) $('polyEthLateSLCard').innerHTML = lateFavCard(d.eth_late_sl, 'ethlatesl');
     if ($('polyLateCCard')) $('polyLateCCard').innerHTML = lateFavCard(d.btc_late_c, 'latec');
     if ($('polyLateF74Card')) $('polyLateF74Card').innerHTML = lateFavCard(d.btc_late_f74, 'latef74');
+    if ($('polyEthLateAMCard')) $('polyEthLateAMCard').innerHTML = lateFavCard(d.eth_late_am, 'ethlateam');
     const rule5 = s.trend_hold_to_close ? TREND5_HOLD : TREND5_RULE;
     // Active trade slip (Supports up to 2 parallel coin trades with staggered condition timer)
     const slip = $('poly5mActiveSlip');
@@ -4534,12 +4536,12 @@ async function poly5mCashout(sym) {
 }
 
 async function flattenReset(bot) {
-  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : bot === 'latesl' ? 'late-favourite + 20c stop loss test' : bot === 'latesl30' ? 'late-favourite + 30c stop loss test' : bot === 'latefsl' ? 'late-favourite + filter + 20c stop loss test' : bot === 'latefsl30' ? 'late-favourite + filter + 30c stop loss test' : bot === 'ethlate' ? 'ETH late-favourite test' : bot === 'ethlatesl' ? 'ETH late-favourite + 20c stop loss test' : bot === 'latec' ? 'late-favourite + candle filter test' : bot === 'latef74' ? 'late-favourite + filter + 74c cap test' : '15-minute';
+  const name = bot === '5m' ? '5-minute' : bot === 'late' ? 'late-favourite test' : bot === 'latef' ? 'late-favourite + filter test' : bot === 'latesl' ? 'late-favourite + 20c stop loss test' : bot === 'latesl30' ? 'late-favourite + 30c stop loss test' : bot === 'latefsl' ? 'late-favourite + filter + 20c stop loss test' : bot === 'latefsl30' ? 'late-favourite + filter + 30c stop loss test' : bot === 'ethlate' ? 'ETH late-favourite test' : bot === 'ethlatesl' ? 'ETH late-favourite + 20c stop loss test' : bot === 'latec' ? 'late-favourite + candle filter test' : bot === 'latef74' ? 'late-favourite + filter + 74c cap test' : bot === 'ethlateam' ? 'ETH late-favourite mornings-only test' : '15-minute';
   if (!confirm('Flatten & reset the ' + name + ' paper bot?\n\nCloses any open paper trade and resets the balance, trade list, day plan and cool-down to a fresh start. It keeps running and trades from the next round.')) return;
   let d = {};
   try { d = await (await fetch('/api/polymarket/' + bot + '/reset-all', {method: 'POST'})).json(); } catch (e) {}
   if (!d.ok) { alert('Not reset: ' + (d.reason || 'no answer from the server')); return; }
-  if (bot === '5m' || bot === 'late' || bot === 'latef' || bot === 'latesl' || bot === 'latesl30' || bot === 'latefsl' || bot === 'latefsl30' || bot === 'ethlate' || bot === 'ethlatesl' || bot === 'latec' || bot === 'latef74') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
+  if (bot === '5m' || bot === 'late' || bot === 'latef' || bot === 'latesl' || bot === 'latesl30' || bot === 'latefsl' || bot === 'latefsl30' || bot === 'ethlate' || bot === 'ethlatesl' || bot === 'latec' || bot === 'latef74' || bot === 'ethlateam') { polyFull = null; loadPolymarketState(); } else { loadPm15State(); }
 }
 
 async function polyForceSettle() {
@@ -4747,6 +4749,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "is_enabled": POLY_BOT.btc_late_f74.toggle()})
         elif self.path == "/api/polymarket/latef74/reset-all":
             self._json(POLY_BOT.btc_late_f74.flatten_and_reset())
+        elif self.path == "/api/polymarket/ethlateam/toggle":
+            self._json({"ok": True, "is_enabled": POLY_BOT.eth_late_am.toggle()})
+        elif self.path == "/api/polymarket/ethlateam/reset-all":
+            self._json(POLY_BOT.eth_late_am.flatten_and_reset())
         elif self.path == "/api/polymarket/5m/cashout":
             body = self._read_body()
             sym = body.get("symbol", "")
@@ -5069,6 +5075,7 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     POLY_BOT.eth_late_sl.start()                             # ETH with a 20c stop loss
     POLY_BOT.btc_late_c.start()                              # late rule + 1-minute candle filter
     POLY_BOT.btc_late_f74.start()                            # LATE-F with a 74c price cap
+    POLY_BOT.eth_late_am.start()                             # ETH late rule, 00-12 UTC only
     if only == "pm5m" and arm_5m_on_start():
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
               flush=True)

@@ -109,6 +109,32 @@ class TestPriceCap(unittest.TestCase):
         self.assertIn('"btc_late_f74": self.btc_late_f74.get_state()', src)
 
 
+class TestEthMornings(unittest.TestCase):
+    """ETH-LATE-AM (2026-12-02): the plain late rule on ETH, 00-12 UTC only, no BTC-speed rule, ETH's 0.01 fee."""
+
+    def test_trades_a_morning_round_with_the_eth_fee_and_skips_the_afternoon(self):
+        am = R - R % 86400 + 3 * 3600                   # a 03:00 UTC round
+        pm = am + 11 * 3600                             # a 14:00 UTC round
+        an = FakeAnalyzer()
+        an.set(am, 0.72, 0.29)
+        an.set(pm, 0.72, 0.29)
+        b = LateFavBot(an, auto_start=False, skip_hours=(12, 24), coin="ETH", tag="ETH-LATE-AM")
+        b.tick(am + 185)                                # no speed data needed: buys
+        self.assertEqual((b.active["side"], b.active["entry"]), ("UP", 0.72))
+        n = 10 / 0.72
+        self.assertAlmostEqual(b.balance, 200 - 10 - 0.01 * 0.72 * 0.28 * n)
+        b.active = None
+        b.tick(pm + 185)                                # 14:00 UTC: skipped
+        self.assertIsNone(b.active)
+        self.assertIn(pm, b.decided_rounds)
+
+    def test_controller_has_the_eth_morning_bot(self):
+        from polymarket_sentinel import controller
+        src = open(controller.__file__).read()
+        self.assertIn('skip_hours=(12, 24), coin="ETH", tag="ETH-LATE-AM"', src)
+        self.assertIn('"eth_late_am": self.eth_late_am.get_state()', src)
+
+
 class FakeFeed:
     def __init__(self):
         self.px = 60000.0
