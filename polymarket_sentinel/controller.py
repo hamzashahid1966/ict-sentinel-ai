@@ -129,6 +129,15 @@ class PolymarketController:
         self.btc_late_c = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                      stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
                                      candle_filter=True, tag="LATE-C", log_cat="5M_LATE_C")
+        # LATE-F with a 74c price cap (user's go-ahead 2026-12-02): on 256 recorded trades in 00-12 UTC the win
+        # rate was ~76-77% at every entry price, so buying at 75-80c lost money (edge -2.9%, -$39 on 108 trades)
+        # while 60-74c carried the edge (+$216 on 148). The cap was better on 4 of 5 days and halved the worst
+        # drawdown. Pass/fail decided in advance: after ~250 more 00-12 UTC trades, win rate >= 3 points above
+        # break-even and no day worse than -$50, else drop it.
+        self.btc_late_f74 = LateFavBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
+                                       stake=10.0, bankroll=200.0, enabled=True, auto_start=False,
+                                       fav_max=0.74, skip_hours=(12, 24), max_speed=5.0,
+                                       tag="LATE-F74", log_cat="5M_LATE_F74")
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -516,6 +525,7 @@ class PolymarketController:
             "eth_late": self.eth_late.get_state(),
             "eth_late_sl": self.eth_late_sl.get_state(),
             "btc_late_c": self.btc_late_c.get_state(),
+            "btc_late_f74": self.btc_late_f74.get_state(),
             "live_account": self.get_live_account_status()
         }
 

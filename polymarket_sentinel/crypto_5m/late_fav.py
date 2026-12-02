@@ -234,7 +234,7 @@ class LateFavBot(Trend15mBot):
         if side is None:
             if now >= r + self.latest_entry_seconds - 1:      # last second of the window: log the skip once
                 self.decided_rounds.add(r)
-                self._log(f"{self.TAG}: skip round (no favourite at 60-80c)",
+                self._log(f"{self.TAG}: skip round (no favourite at {self.min_price * 100:.0f}-{self.max_price * 100:.0f}c)",
                           f"UP {float(m.get('price_up') or 0) * 100:.0f}c / DOWN {float(m.get('price_down') or 0) * 100:.0f}c "
                           f"between {self.window_start} and {self.window_end} s before the close.")
             return                                           # keep looking until the window ends

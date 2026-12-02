@@ -90,6 +90,25 @@ class TestLateFav(unittest.TestCase):
         self.assertEqual(b.get_state()["timeframe"], "5m")
 
 
+class TestPriceCap(unittest.TestCase):
+    def test_74c_cap_skips_a_78c_favourite_and_buys_a_70c_one(self):
+        an = FakeAnalyzer()
+        an.set(R, 0.78, 0.23)
+        b = LateFavBot(an, auto_start=False, fav_max=0.74, tag="LATE-F74")
+        b.tick(R + 185)
+        self.assertIsNone(b.active)                           # 78c is above the cap: keep waiting
+        an.set(R, 0.70, 0.31)
+        b.tick(R + 195)
+        self.assertEqual((b.active["side"], b.active["entry"]), ("UP", 0.70))
+        self.assertEqual(b.get_state()["rule"]["fav_max"], 0.74)
+
+    def test_controller_has_the_74c_bot_with_the_filter(self):
+        from polymarket_sentinel import controller
+        src = open(controller.__file__).read()
+        self.assertIn('fav_max=0.74, skip_hours=(12, 24), max_speed=5.0', src)
+        self.assertIn('"btc_late_f74": self.btc_late_f74.get_state()', src)
+
+
 class FakeFeed:
     def __init__(self):
         self.px = 60000.0
