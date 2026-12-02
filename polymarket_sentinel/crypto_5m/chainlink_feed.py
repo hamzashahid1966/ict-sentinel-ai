@@ -293,6 +293,11 @@ class ChainlinkOracleFeed:
             return sum(window) / len(window)
         return None
 
+    def get_spot_series(self, coin: str, since: float) -> List[Tuple[float, float]]:
+        """Spot points (source timestamp, price) from `since` on, oldest first: one a second from PolyBolt."""
+        with self.lock:
+            return [(t, x) for t, x in self._spot_history.get(coin.upper(), ()) if t >= since]
+
     def spot_source(self, coin: str = "BTC") -> str:
         """'chainlink' (what Polymarket settles on) or 'pyth' (fallback), from the latest spot point."""
         with self.lock:

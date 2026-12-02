@@ -123,8 +123,40 @@ class LateFavBot(Trend15mBot):
         if self.coin == "BTC":                               # the trade review reads BTC candles only
             super()._run_reviews(now)
 
+    @staticmethod
+    def _rms_1s(series, start: float) -> Optional[float]:
+        """RMS of the moves between prices taken one second apart (the first point at least 1 s after the previous
+        one, as research/pm5m_fair_value_test.py measured it); None with under 100 points."""
+        pts, nxt = [], start
+        for t, p in series:
+            if t >= nxt:
+                pts.append(p)
+                nxt = t + 1
+        if len(pts) < 100:
+            return None
+        d = [b - a for a, b in zip(pts, pts[1:])]
+        return math.sqrt(sum(x * x for x in d) / len(d))
+
     def btc_speed(self, now: float) -> Optional[float]:
-        """RMS of the 1-second BTC moves over the last 5 minutes ($ per second); None with under 100 s of data."""
+        """RMS of the 1-second BTC moves over the last 5 minutes ($ per second); None with under 100 s of data.
+        Uses the Chainlink stream's own timestamps (PolyBolt, one point a second), so every server gets the same
+        number. Dec 2 2026: from the bot's own price polls it read $7.7/s on the Mac (ticks every 1-3 s), $5.1/s
+        online and $3.2/s from the recorder at the same moment, and the two servers bought/skipped different rounds.
+        Chainlink read 0.83-0.97x the recorder's Binance speed, so the $5 limit keeps its meaning. Falls back to
+        the bot's own polls when the Chainlink stream is not live."""
+        feed = getattr(self.analyzer, "feed", None)
+        series = []
+        if feed is not None and hasattr(feed, "get_oracle_series"):
+            try:
+                series = feed.get_oracle_series(self.coin, now - 300) or []
+            except Exception:
+                series = []
+        if isinstance(series, list) and len(series) >= 100:
+            v = self._rms_1s([x for x in series if x[0] <= now], now - 300)
+            if v is not None:
+                self._speed_src = "chainlink"
+                return v
+        self._speed_src = "own polls"
         pts, nxt = [], now - 300
         for t, p in self._ticks:
             if t >= nxt:
@@ -274,5 +306,6 @@ class LateFavBot(Trend15mBot):
         st["resume_ts"] = self.resume_ts(time.time())
         st["btc_speed"] = None if self.max_speed is None else (lambda v: None if v is None else round(v, 2))(
             self.btc_speed(self.last_tick or 0))
+        st["btc_speed_source"] = getattr(self, "_speed_src", None) if self.max_speed is not None else None
         st["history"] = st["history"][:15]
         return st

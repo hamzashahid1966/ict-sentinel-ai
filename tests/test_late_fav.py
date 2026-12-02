@@ -111,6 +111,35 @@ def filtered(an, step):
     return b
 
 
+class OracleFeed(FakeFeed):
+    """A feed whose Chainlink stream has one timestamped point a second."""
+    def __init__(self, series):
+        super().__init__()
+        self.series = series
+
+    def get_oracle_series(self, coin, since):
+        return [x for x in self.series if x[0] >= since]
+
+
+class TestSpeedFromChainlink(unittest.TestCase):
+    def test_uses_chainlink_timestamps_not_the_bots_own_polls(self):
+        an = FakeAnalyzer()
+        now = R + 185
+        an.feed = OracleFeed([(now - 300 + i, 60000.0 + (2.0 if i % 2 else -2.0)) for i in range(301)])
+        b = LateFavBot(an, auto_start=False, max_speed=5.0, tag="LATE-F")
+        for i in range(0, 300, 3):                       # the bot itself only polled every 3 s, with big moves
+            b._ticks.append((now - 300 + i, 60000.0 + (30.0 if i % 2 else -30.0)))
+        self.assertAlmostEqual(b.btc_speed(now), 4.0, places=1)   # +/-$2 alternating each second = $4 moves
+        b.last_tick = now
+        self.assertEqual(b.get_state()["btc_speed_source"], "chainlink")
+
+    def test_falls_back_to_own_polls_without_chainlink(self):
+        an = FakeAnalyzer()
+        b = filtered(an, 2.0)                            # FakeFeed has no Chainlink series
+        self.assertAlmostEqual(b.btc_speed(R + 180), 2.0, places=1)
+        self.assertEqual(b._speed_src, "own polls")
+
+
 AM = R - R % 86400 + 3 * 3600                # a 03:00 UTC round
 PM = AM + 11 * 3600                          # a 14:00 UTC round
 

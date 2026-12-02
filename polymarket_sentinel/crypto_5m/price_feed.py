@@ -207,6 +207,17 @@ class MultiCryptoPriceFeed:
             return None
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
+    def get_oracle_series(self, symbol: str, since: float) -> List[Tuple[float, float]]:
+        """The oracle's spot points (source timestamp, price) since `since`, oldest first; [] when it is not live."""
+        cl = self.chainlink
+        if cl is None:
+            return []
+        try:
+            pts = cl.get_spot_series(symbol.upper(), since)
+        except Exception:
+            return []
+        return [(float(t), float(x)) for t, x in pts if isinstance(x, (int, float)) and x > 0]
+
     def get_oracle_twap_at(self, symbol: str, ts: float, max_gap: float = 3.0) -> Optional[float]:
         """The oracle's 60 s TWAP at second `ts` (Polymarket's price to beat at a round open), else None."""
         cl = self.chainlink
