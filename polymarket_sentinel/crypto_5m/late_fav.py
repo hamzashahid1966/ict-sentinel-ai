@@ -41,6 +41,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
+from . import volume_probe
 from .trend_15m import Trend15mBot, fee
 
 
@@ -112,6 +113,20 @@ class LateFavBot(Trend15mBot):
         body, rng = abs(c - o), h - l
         return {"rel": body / med if med > 0 else 0.0, "wick": (1 - body / rng) if rng > 0 else 1.0,
                 "body": round(body, 2), "usual": round(med, 2)}
+
+    def start(self):
+        """The web server starts the loop; only then does each trade also record Binance volume (tests never do)."""
+        self.record_volume = True
+        return super().start()
+
+    def _record_volume(self, now: float, round_ts: Optional[int] = None):
+        """Binance 1-minute volume at the buy, filled into the trade's snapshot in the background
+        (crypto_5m/volume_probe.py; recorded only, no rule uses it)."""
+        t = self.active
+        if t is None or not getattr(self, "record_volume", False):
+            return
+        t["snapshot"]["volume"] = None
+        volume_probe.record_async(t["snapshot"], self.coin, now, round_ts)
 
     def _market(self, round_ts: int) -> Dict[str, Any]:
         try:
@@ -262,6 +277,7 @@ class LateFavBot(Trend15mBot):
                               f"with {self.window_start}-{self.window_end} s left) and holds to the result."}
         self._log(f"{self.TAG}: BUY {side} @ {px * 100:.0f}c (${self.stake:g})",
                   f"{left} s left; {shares:.2f} shares, fee ${commission:.3f}. Held to the result.", "accent")
+        self._record_volume(now)
 
     def _manage(self, now: float):
         t = self.active

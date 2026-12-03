@@ -181,6 +181,7 @@ class SureBot(LateFavBot):
         self._log(f"{self.TAG}: BUY {side} @ {px * 100:.0f}c (chance {chance * 100:.0f}%)",
                   f"{left} s left; coin {ch['S']:,.2f} vs price to beat {ch['K']:,.2f}. {shares:.2f} shares, "
                   f"fee ${commission:.3f}. Held to the result.", "accent")
+        self._record_volume(now)
 
     def _speed_check(self, now: float):
         t = self.active

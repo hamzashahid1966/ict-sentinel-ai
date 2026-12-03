@@ -164,6 +164,7 @@ class FlipBot(LateFavBot):
         self._log(f"{self.TAG}: BUY {side} @ {px * 100:.0f}c (${self.stake:g}) - flip",
                   f"Last round {p['last']} after {p['reason']}. {shares:.2f} shares, fee ${commission:.3f}. Held to the result.",
                   "accent")
+        self._record_volume(now, r)                       # also the volume of the round that just ended
 
     def get_state(self) -> Dict[str, Any]:
         st = super().get_state()
