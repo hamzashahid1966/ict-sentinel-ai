@@ -74,6 +74,7 @@ class PolymarketController:
         from .crypto_5m.late_fav import LateFavBot
         from .crypto_5m.flip_bot import FlipBot
         from .crypto_5m.sure_bot import SureBot
+        from .crypto_5m.late_fair_bot import LateFairBot
         self.btc_15m = Trend15mBot(self.btc_analyzer, activity_callback=self.storage.add_activity,
                                    stake=20.0, bankroll=400.0, min_price=0.50, max_price=0.85, entry_seconds=10,
                                    # user's choice 2026-11-29 (was hold-to-close): sell everything once it is +40%;
@@ -170,6 +171,13 @@ class PolymarketController:
         self.eth_sure = SureBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="ETH",
                                 tag="ETH-SURE", log_cat="5M_ETH_SURE", stake=10.0, bankroll=200.0, enabled=True,
                                 auto_start=False)
+        # LATE-FAIR (user's go-ahead 2026-12-03): the late rule (120-90 s left, 60-80c, BTC) only when the price is
+        # at or below our own chance; $17 a trade, stop for the UTC day at +$50 or -$50. Recorded books: overpriced
+        # late trades lost -$0.54 a $10 trade, the rest made +$0.89 (+$0.60 1 s late), t = 1.9, not proven.
+        # Pass/fail decided in advance: ~150 trades, win rate >= 3 points above break-even (late_fair_bot.py).
+        self.btc_late_fair = LateFairBot(self.btc_analyzer, activity_callback=self.storage.add_activity, coin="BTC",
+                                         tag="LATE-FAIR", log_cat="5M_LATE_FAIR", stake=17.0, bankroll=400.0,
+                                         enabled=True, auto_start=False)
         self.live_executor = PolymarketLiveExecutor()
         self.btc_scalper.set_live_executor(self.live_executor)
         if self.live_executor.is_live_enabled:
@@ -563,6 +571,7 @@ class PolymarketController:
             "eth_flip": self.eth_flip.get_state(),
             "btc_sure": self.btc_sure.get_state(),
             "eth_sure": self.eth_sure.get_state(),
+            "btc_late_fair": self.btc_late_fair.get_state(),
             "live_account": self.get_live_account_status()
         }
 
