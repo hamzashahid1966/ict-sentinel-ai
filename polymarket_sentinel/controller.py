@@ -575,6 +575,20 @@ class PolymarketController:
             "live_account": self.get_live_account_status()
         }
 
+    TRADE_BOTS = ("btc_15m", "btc_late", "btc_late_f", "btc_late_sl", "btc_late_sl30", "btc_late_fsl",
+                  "btc_late_fsl30", "eth_late", "eth_late_sl", "btc_late_c", "btc_late_f74", "eth_late_am",
+                  "btc_flip", "eth_flip", "btc_sure", "eth_sure", "btc_late_fair")
+
+    def all_trades(self, since: int = 0) -> Dict[str, List[Dict[str, Any]]]:
+        """Every paper bot's full in-memory trade list (up to 200 each), for the trade archive on the Mac.
+        `since` keeps only trades whose round started at or after that Unix time."""
+        out = {}
+        for k in self.TRADE_BOTS:
+            bot = getattr(self, k, None)
+            hist = list(getattr(bot, "history", None) or [])
+            out[k] = [h for h in hist if isinstance(h, dict) and int(h.get("round_ts") or 0) >= since]
+        return out
+
 
 # Global Singleton for Polymarket Engine
 POLY_BOT = PolymarketController()

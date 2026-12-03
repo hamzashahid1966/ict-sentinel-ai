@@ -42,6 +42,7 @@ real_data/trend_paper.log
 real_data/pm15m/
 real_data/pm_ws/
 real_data/market_rec/
+real_data/bot_trades/
 
 # bot day plans (survive restarts)
 polymarket_sentinel/state/

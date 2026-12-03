@@ -4621,6 +4621,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(CRYPTO_BOT.storage.export_dataset_json())
         elif self.path.split("?")[0] == "/api/polymarket/state":
             self._json(_lite(POLY_BOT.get_full_state(), self.path, ("markets", "recent_evidence")))
+        elif self.path.split("?")[0] == "/api/polymarket/trades":   # full trade lists, for the Mac's trade archive
+            from urllib.parse import urlparse, parse_qs
+            try:
+                since = int(parse_qs(urlparse(self.path).query).get("since", ["0"])[0])
+            except ValueError:
+                since = 0
+            self._json({"bots": POLY_BOT.all_trades(since)})
         elif self.path == "/api/polymarket/15m/state":
             self._json(POLY_BOT.btc_15m.get_state())
         elif self.path == "/api/polymarket/live/status":
@@ -5120,6 +5127,8 @@ def run_web_dashboard(port: int = 8080, host: str = "0.0.0.0"):
     POLY_BOT.btc_sure.start()                                # buy only when the price is 10c+ below our chance
     POLY_BOT.eth_sure.start()                                # same on ETH
     POLY_BOT.btc_late_fair.start()                           # late rule only when the price <= our chance, $17
+    from polymarket_sentinel.trade_archive import start_trade_archive
+    start_trade_archive(POLY_BOT.all_trades)                 # Mac only: saves every finished trade (local + online)
     if only == "pm5m" and arm_5m_on_start():
         print("[*] 5M trend bot " + ("running (paper)" if arm_5m_paper_bot(POLY_BOT) else "left off (live mode)"),
               flush=True)
