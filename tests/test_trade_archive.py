@@ -108,6 +108,38 @@ class TestTradeArchive(unittest.TestCase):
             self.assertTrue(ta.archive_enabled())
 
 
+class TestHttpJson(unittest.TestCase):
+    def _resp(self, body, enc):
+        class R:
+            headers = {"Content-Encoding": enc} if enc else {}
+
+            def read(self):
+                return body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        return R()
+
+    def test_asks_for_gzip_and_unpacks_it(self):
+        import gzip
+        seen = {}
+
+        def fake(req, timeout, context):
+            seen["enc"] = req.get_header("Accept-encoding")
+            return self._resp(gzip.compress(b'{"bots": {"x": []}}'), "gzip")
+
+        with patch.object(ta.urllib.request, "urlopen", fake):
+            self.assertEqual(ta.http_json("https://example.test/a"), {"bots": {"x": []}})
+        self.assertEqual(seen["enc"], "gzip")
+
+    def test_plain_reply_still_works(self):
+        with patch.object(ta.urllib.request, "urlopen", lambda req, timeout, context: self._resp(b'{"a": 1}', None)):
+            self.assertEqual(ta.http_json("https://example.test/a"), {"a": 1})
+
+
 class TestControllerAllTrades(unittest.TestCase):
     def test_full_lists_and_since_filter(self):
         from polymarket_sentinel.controller import POLY_BOT

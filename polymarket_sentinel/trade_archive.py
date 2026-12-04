@@ -7,10 +7,13 @@ WHY  The bots keep their trade list only in memory (up to 200 trades each), so e
        - online bots: fetched from the Render server's /api/polymarket/trades (or, before that page is deployed,
          from /api/polymarket/state, which shows only the last 15 trades per bot).
      A trade is written once, when its round has been over for a few minutes (so its review is usually in).
+     It polls every 10 minutes and asks for gzip, to keep the online server's data use small (the server holds
+     200 trades per bot, many hours of trading, so nothing is missed between polls).
 FILES  real_data/bot_trades/<online|local>/<bot>.jsonl, one JSON trade per line, oldest first.
 OFF    Never runs on Render itself (RENDER_EXTERNAL_URL set). TRADE_ARCHIVE=0 turns it off;
        TRADE_ARCHIVE_ONLINE_URL="" stops the online fetch. It only reads and writes files; it never trades.
 """
+import gzip
 import json
 import os
 import ssl
@@ -40,9 +43,14 @@ def _ssl_context():
 
 
 def http_json(url: str, timeout: float = 60) -> Dict:
-    req = urllib.request.Request(url, headers={"User-Agent": "trade-archive"})
+    """GET a JSON page, asking for gzip: the online server then sends about a tenth of the bytes (its free plan
+    has a small monthly data allowance; 2026-12-04 it was suspended)."""
+    req = urllib.request.Request(url, headers={"User-Agent": "trade-archive", "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
-        return json.loads(r.read().decode("utf-8"))
+        body = r.read()
+        if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+            body = gzip.decompress(body)
+        return json.loads(body.decode("utf-8"))
 
 
 def histories_from_state(state: Dict) -> Dict[str, List[Dict]]:
@@ -165,7 +173,7 @@ class TradeArchive:
     def counts(self) -> Dict[str, Dict[str, int]]:
         return {s: {b: len(k) for b, k in sorted(bots.items())} for s, bots in self.seen.items()}
 
-    def start(self, interval: int = 180) -> threading.Thread:
+    def start(self, interval: int = 600) -> threading.Thread:
         def loop():
             while True:
                 r = self.poll_once()

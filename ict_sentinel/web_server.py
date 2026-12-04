@@ -2136,7 +2136,7 @@ let currentMainTab = 'ict';
 let polyInterval = null;
 // Bandwidth (2026-11-29): refresh every 5 s instead of every 1-2.5 s, and not at all while the tab is hidden
 // (phone screen off, other tab in front); coming back refreshes at once.
-const REFRESH_MS = 10000;      // light refresh (2026-11-29: was 5 s; the free plan has 5 GB a month)
+const REFRESH_MS = 30000;      // light refresh (2026-12-04: was 10 s; the online server was suspended, 5 GB a month)
 const FULL_MS = 120000;        // the big, slow-changing parts (market list, evidence, crypto snapshots)
 document.addEventListener('visibilitychange', () => {
   syncStream();                 // the live ICT stream also pauses while nobody is looking
